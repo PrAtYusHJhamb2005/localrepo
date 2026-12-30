@@ -5,7 +5,7 @@ Python research and backtesting project for directional NIFTY weekly-options buy
 ## Timeframe and instruments
 - Signal timeframe: 5-minute NIFTY 50 spot candles.
 - Option execution/management timeframe: 5-minute candles of the selected absolute CE or PE strike.
-- The downloader obtains 1-minute historical bars and aggregates them to 5-minute bars; option candles are aggregated separately by absolute strike.
+- The downloader fetches 1-minute history and aggregates it to 5-minute bars; option candles are aggregated separately by absolute strike.
 - Buy weekly CE on a bullish signal or weekly PE on a bearish signal, selecting a listed strike at least 100 NIFTY points OTM.
 
 ## Entry indicators
@@ -15,9 +15,9 @@ All entry indicators are calculated from NIFTY spot candles:
 - HMA 55.
 - MACD (12, 26, 9).
 - RSI 14, bullish above 50 and bearish below 50.
-- ADX (14, 14), with the additional mandatory trend-strength filter **ADX > 20** for both directions.
+- ADX (14, 14), with the mandatory trend-strength filter **ADX > 20** for both directions.
 
-ADX measures trend strength, not direction. SuperTrend is still an entry-direction filter; it is not used as an exit.
+ADX measures trend strength, not direction. SuperTrend is an entry filter and is not used as an exit.
 
 ### Bullish entry — buy CE
 All conditions must be true on a completed 5-minute NIFTY candle:
@@ -37,7 +37,7 @@ All conditions must be true on a completed 5-minute NIFTY candle:
 5. RSI 14 < 50.
 6. ADX > 20.
 
-A signal is generated only when the full alignment changes from false to true; it does not repeat on every candle while alignment remains true. Backtest entry is at the next available 5-minute OPEN of the selected option contract.
+A signal is generated only when the full alignment changes from false to true. Backtest entry is at the next available 5-minute OPEN of the selected option contract.
 
 ## Option strike selection
 - CE: choose the closest available listed strike at or above NIFTY spot + 100 points.
@@ -45,27 +45,51 @@ A signal is generated only when the full alignment changes from false to true; i
 - The backtest tracks the same absolute strike during the entire trade.
 
 ## Exit management
-**MACD reversal is the only indicator-based exit. There is no fixed premium stop-loss, no fixed premium target, and no 1:N risk/reward exit.**
+**MACD reversal is the only indicator-based exit.** There is no fixed premium stop-loss or fixed premium target.
+- CE exit: the completed NIFTY 5-minute candle shows MACD line below its signal line.
+- PE exit: the completed NIFTY 5-minute candle shows MACD line above its signal line.
+- MACD reversal is detected on the completed spot candle and backtested at the next available 5-minute OPEN of the same absolute option contract.
+- Intraday square-off: force close at/after 15:20 IST; positions are not carried overnight.
 
-- **CE exit:** when the completed NIFTY 5-minute candle shows MACD line below MACD signal line (bearish MACD).
-- **PE exit:** when the completed NIFTY 5-minute candle shows MACD line above MACD signal line (bullish MACD).
-- The reversal is detected at the completed spot candle and backtested at the next available 5-minute OPEN of the same absolute option contract.
-- **Intraday square-off:** force close at/after 15:20 IST; positions are not carried overnight. This is a session-close safeguard, not an indicator signal.
+## Historical data download — one year
+The maintained downloader is `dhan_december_daily_download.py` (the filename is retained for compatibility; it now defaults to a rolling 365-calendar-day window ending today, excluding today's incomplete session).
+- NIFTY spot: Dhan 1-minute intraday data is fetched in 60-calendar-day chunks, then resampled to 5 minutes.
+- Weekly options: rolling 1-minute data is requested one trading day at a time for CE ATM+2/+3 and PE ATM-2/-3, then aggregated into 5-minute candles by actual absolute strike.
+- Completed spot chunks and option request results are cached under `historical_data/spot_parts/` and `historical_data/rolling_options_parts/`. Re-running the same date range resumes from completed checkpoints.
+- Spot and option outputs retain the filenames consumed by the strategy: `NIFTY_SPOT_5MIN.csv`, `NIFTY_OTM_CE_5MIN.csv`, and `NIFTY_OTM_PE_5MIN.csv`.
+
+Run the combined downloader:
+
+```bash
+python dhan_december_daily_download.py
+```
+
+Optional date controls:
+
+```bash
+python dhan_december_daily_download.py --days 365
+python dhan_december_daily_download.py --from-date 2025-12-31 --to-date-exclusive 2026-12-31
+python dhan_december_daily_download.py --probe-only
+```
+
+The Dhan intraday endpoint documents up to 90 days per request; the code uses 60-day chunks. Dhan's rolling expired-options API documents up to 30 days per call and up to five years of history. However, this account previously rejected a seven-day rolling-options call with DH-905, so the downloader deliberately uses one-day option requests. A full-year run therefore makes many calls; it resumes from the saved daily checkpoints if interrupted.
+
+Historical intraday and expired-options access requires the appropriate Dhan Data API entitlement. If Dhan returns HTTP 403, check the Data API subscription/permissions and access token before retrying.
 
 ## Backtest assumptions
 - Initial capital: ₹100,000.
 - Premium allocation per trade: up to ₹10,000.
 - Whole lots only; configured December 2026 NIFTY lot size assumption: 65 (verify against the dated contract master before using other dates).
-- New entries only before 15:00 IST.
+- New entries only before 15:00 IST; forced square-off at 15:20 IST.
 - Brokerage assumption: ₹20 per order. Statutory charges, taxes and slippage are not fully modelled; current additional cost setting is zero.
 - One open position at a time; no pyramiding and no simultaneous CE/PE positions.
 
 ## Workflow
-1. Download historical NIFTY spot and rolling weekly options data.
-2. Run `python strategy_engine.py` to regenerate indicators and ADX-filtered signals.
-3. Run `python backtest_engine.py` to simulate entries and MACD exits and generate trade statistics.
+1. Run `python dhan_december_daily_download.py` to create one year of spot and weekly-option candles.
+2. Run `python strategy_engine.py` to calculate indicators and generate ADX-filtered signals.
+3. Run `python backtest_engine.py` to simulate entries and MACD exits.
 
 This is a historical research/backtest implementation. The scripts do not place live orders or provide live position management. Results depend on data quality, contract availability, execution assumptions, and complete transaction-cost modelling.
 
 ## Credential safety
-Never commit API tokens, `.env` files, virtual environments, or private account data.
+Set `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN` as environment variables. Never commit API tokens, `.env` files, virtual environments, or private account data.
