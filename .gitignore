@@ -1,0 +1,23 @@
+# Python environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Mac
+.DS_Store
+
+# Historical market data
+historical_data/
+*.log
+
+# Temporary files
+*.tmp
+*.bak
