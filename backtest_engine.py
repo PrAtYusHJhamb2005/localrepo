@@ -19,6 +19,7 @@ from strategy_config import (
     ENABLE_RISK_REWARD_EXITS,
     RISK_REWARD_RATIO,
     RISK_STOP_REFERENCE,
+    ADX_MINIMUM,
 )
 
 # =====================================================
@@ -88,13 +89,13 @@ def load_inputs():
 
     required = {
         "ST_BULLISH", "ST_BEARISH", "MACD_BULLISH", "MACD_BEARISH",
-        f"HMA_{HMA_PERIOD}", "HMA_BULLISH", "HMA_BEARISH",
+        f"HMA_{HMA_PERIOD}", "HMA_BULLISH", "HMA_BEARISH", "ADX", "ADX_STRONG",
     }
     missing = required - set(indicators.columns)
     if missing:
         raise ValueError(
             "Aligned indicator file is missing columns: " + ", ".join(sorted(missing))
-            + ". Re-run strategy_engine.py after updating it with HMA 55."
+            + ". Re-run strategy_engine.py to regenerate indicators with the ADX entry filter."
         )
     if "SIGNAL" not in signals.columns or "SELECTED_STRIKE" not in signals.columns:
         raise ValueError("Entry signals must contain SIGNAL and SELECTED_STRIKE. Re-run strategy_engine.py.")
@@ -335,7 +336,7 @@ def run_backtest(signals, indicators, ce, pe):
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
 
-                # The 1R stop and 3R target are additional premium-based exits.
+                # The 1R stop and 5R target are additional premium-based exits.
                 # Evaluate the held contract's completed OHLC range; when both
                 # levels are touched in one bar, the helper assumes stop-first.
                 rr_exit = get_risk_reward_exit(position, held_candle)
@@ -429,7 +430,7 @@ def main():
     print("\n====================================")
     print("NIFTY 5-MINUTE 100-OTM BACKTEST")
     print("====================================")
-    print(f"Entry: SuperTrend + EMA 7/21 + HMA {HMA_PERIOD} + MACD + RSI")
+    print(f"Entry: SuperTrend + EMA 7/21 + HMA {HMA_PERIOD} + MACD + RSI + ADX > {ADX_MINIMUM:g}")
     print(f"MACD reversal exit enabled: {EXIT_ON_MACD_REVERSAL}")
     print(f"Supertrend reversal exit enabled: {EXIT_ON_SUPERTREND_REVERSAL}")
     print(f"Exit logic: OR | Execution: {EXIT_EXECUTION}")
@@ -444,7 +445,7 @@ def main():
     print("Costs: brokerage estimate only; statutory taxes/charges and slippage are not fully modelled.")
 
     signals, indicators, ce, pe = load_inputs()
-    print("\nValid HMA-filtered entry signals:", len(signals))
+    print("\nValid ADX-filtered entry signals:", len(signals))
     results, skipped = run_backtest(signals, indicators, ce, pe)
     report(results, skipped)
     print("\nBACKTEST COMPLETE — no orders were placed.")
