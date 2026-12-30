@@ -7,7 +7,6 @@ from strategy_config import (
     OTM_POINTS,
     HMA_PERIOD,
     EXIT_ON_MACD_REVERSAL,
-    EXIT_ON_SUPERTREND_REVERSAL,
     EXIT_EXECUTION,
     NIFTY_LOT_SIZE as CONFIG_NIFTY_LOT_SIZE,
     INITIAL_CAPITAL as CONFIG_INITIAL_CAPITAL,
@@ -16,9 +15,6 @@ from strategy_config import (
     FORCED_SQUARE_OFF_TIME as CONFIG_FORCED_SQUARE_OFF_TIME,
     BROKERAGE_PER_ORDER as CONFIG_BROKERAGE_PER_ORDER,
     OTHER_COST_PER_ORDER as CONFIG_OTHER_COST_PER_ORDER,
-    ENABLE_RISK_REWARD_EXITS,
-    RISK_REWARD_RATIO,
-    RISK_STOP_REFERENCE,
     ADX_MINIMUM,
 )
 
@@ -127,52 +123,14 @@ def truthy(value):
 
 
 def get_indicator_exit_reason(position, indicator_row):
-    """OR logic: either enabled opposing indicator closes the held option."""
-    reasons = []
-    if position["option"] == "CE":
-        if EXIT_ON_MACD_REVERSAL and truthy(indicator_row["MACD_BEARISH"]):
-            reasons.append("MACD REVERSAL")
-        if EXIT_ON_SUPERTREND_REVERSAL and truthy(indicator_row["ST_BEARISH"]):
-            reasons.append("SUPERTREND REVERSAL")
-    else:
-        if EXIT_ON_MACD_REVERSAL and truthy(indicator_row["MACD_BULLISH"]):
-            reasons.append("MACD REVERSAL")
-        if EXIT_ON_SUPERTREND_REVERSAL and truthy(indicator_row["ST_BULLISH"]):
-            reasons.append("SUPERTREND REVERSAL")
-    return " + ".join(reasons) if reasons else None
-
-
-def get_risk_reward_exit(position, option_candle):
-    """Check premium stop/target against a completed option candle.
-
-    If both levels are touched in one candle and OHLC cannot reveal the path,
-    assume the stop was hit first (conservative). Opening gaps are filled at
-    the opening price when that is worse/better than the level for a long option.
-    """
-    if not ENABLE_RISK_REWARD_EXITS:
+    """MACD is the only indicator-based exit for both option directions."""
+    if not EXIT_ON_MACD_REVERSAL:
         return None
 
-    candle_open = float(option_candle["open"])
-    candle_high = float(option_candle["high"])
-    candle_low = float(option_candle["low"])
-    stop_price = float(position["stop_loss_price"])
-    target_price = float(position["target_price"])
-
-    # Resolve opening gaps before evaluating the rest of the candle range.
-    if candle_open <= stop_price:
-        return candle_open, "RISK STOP-LOSS (1R)"
-    if candle_open >= target_price:
-        return candle_open, f"RISK-REWARD TARGET ({RISK_REWARD_RATIO:g}R)"
-
-    stop_hit = candle_low <= stop_price
-    target_hit = candle_high >= target_price
-
-    if stop_hit and target_hit:
-        return stop_price, "RISK STOP-LOSS (1R; BOTH LEVELS TOUCHED)"
-    if stop_hit:
-        return stop_price, "RISK STOP-LOSS (1R)"
-    if target_hit:
-        return target_price, f"RISK-REWARD TARGET ({RISK_REWARD_RATIO:g}R)"
+    if position["option"] == "CE" and truthy(indicator_row["MACD_BEARISH"]):
+        return "MACD REVERSAL"
+    if position["option"] == "PE" and truthy(indicator_row["MACD_BULLISH"]):
+        return "MACD REVERSAL"
     return None
 
 
@@ -258,38 +216,9 @@ def run_backtest(signals, indicators, ce, pe):
                 option_type = pending_entry["option"]
                 strike_key = pending_entry["strike_key"]
                 entry_row = option_data[option_type].get((timestamp, strike_key))
-                signal_option_row = option_data[option_type].get(
-                    (pending_entry["signal_time"], strike_key)
-                )
                 if entry_row is not None:
                     entry_price = float(entry_row["open"])
-                    if ENABLE_RISK_REWARD_EXITS and signal_option_row is None:
-                        # No signal-candle option LOW means 1R cannot be measured reliably.
-                        skipped_signals += 1
-                        pending_entry = None
-                        continue
-
-                    stop_loss_price = (
-                        float(signal_option_row["low"])
-                        if ENABLE_RISK_REWARD_EXITS
-                        else np.nan
-                    )
-                    risk_per_unit = (
-                        entry_price - stop_loss_price
-                        if ENABLE_RISK_REWARD_EXITS
-                        else np.nan
-                    )
-
-                    # If the next candle opens at/below the proposed stop, the
-                    # setup is already invalid before entry; do not enter it.
-                    if entry_price > 0 and (
-                        not ENABLE_RISK_REWARD_EXITS or risk_per_unit > 0
-                    ):
-                        target_price = (
-                            entry_price + RISK_REWARD_RATIO * risk_per_unit
-                            if ENABLE_RISK_REWARD_EXITS
-                            else np.nan
-                        )
+                    if entry_price > 0:
                         budget = min(float(CAPITAL_PER_TRADE), max(0.0, float(capital)))
                         lot_cost = entry_price * NIFTY_LOT_SIZE
                         lots = int(budget // lot_cost) if lot_cost > 0 else 0
@@ -304,10 +233,6 @@ def run_backtest(signals, indicators, ce, pe):
                                 "security_id": entry_row.get("security_id", "ROLLING_HISTORICAL_ONLY"),
                                 "entry_time": timestamp,
                                 "entry_price": entry_price,
-                                "stop_loss_price": stop_loss_price,
-                                "target_price": target_price,
-                                "risk_per_unit": risk_per_unit,
-                                "risk_reward_ratio": RISK_REWARD_RATIO if ENABLE_RISK_REWARD_EXITS else np.nan,
                                 "quantity": quantity,
                                 "lots": lots,
                                 "lot_size": NIFTY_LOT_SIZE,
@@ -318,9 +243,8 @@ def run_backtest(signals, indicators, ce, pe):
                             }
                             print(
                                 f"Opened {option_type} {position['strike']:g} | {timestamp} | "
-                                f"Entry: {entry_price:.2f} | SL: {stop_loss_price:.2f} | "
-                                f"TP: {target_price:.2f} | Risk:Reward = 1:{RISK_REWARD_RATIO:g} | "
-                                f"Lots: {lots} x {NIFTY_LOT_SIZE} = {quantity} units"
+                                f"Entry: {entry_price:.2f} | Lots: {lots} x "
+                                f"{NIFTY_LOT_SIZE} = {quantity} units"
                             )
                         else:
                             skipped_signals += 1
@@ -336,23 +260,20 @@ def run_backtest(signals, indicators, ce, pe):
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
 
-                # The 1R stop and 10R target are additional premium-based exits.
-                # Evaluate the held contract's completed OHLC range; when both
-                # levels are touched in one bar, the helper assumes stop-first.
-                rr_exit = get_risk_reward_exit(position, held_candle)
-                if rr_exit is not None:
-                    rr_price, rr_reason = rr_exit
-                    close_position(timestamp, rr_price, rr_reason)
-
-            # Keep MACD reversal OR SuperTrend reversal as independent exits.
-            # Their signal is known at candle close and executes next candle OPEN.
-            if position is not None and pending_exit is None:
+            # MACD is the only indicator-based exit.
+            # Check the completed NIFTY candle and execute at the next available
+            # 5-minute OPEN of the same absolute option contract.
+            if pending_exit is None:
                 indicator_row = indicator_lookup.get(timestamp)
                 if indicator_row is not None:
                     reason = get_indicator_exit_reason(position, indicator_row)
                     if reason:
                         pending_exit = {"signal_time": timestamp, "reason": reason}
-                        print(f"Exit triggered for {position['option']} {position['strike']:g} at {timestamp}: {reason}; next same-contract candle OPEN.")
+                        print(
+                            f"MACD exit triggered for {position['option']} "
+                            f"{position['strike']:g} at {timestamp}; "
+                            "next same-contract option candle OPEN."
+                        )
 
         # Queue fresh signal only when completely flat.
         current_signal = signal_lookup.get(timestamp)
@@ -416,8 +337,7 @@ def report(results, skipped_signals):
 
     columns = [
         "signal_time", "option", "strike", "entry_time", "entry_price",
-        "quantity", "stop_loss_price", "target_price", "risk_per_unit",
-        "risk_reward_ratio", "exit_signal_time", "exit_time", "exit_price",
+        "quantity", "exit_signal_time", "exit_time", "exit_price",
         "exit_reason", "gross_pnl", "costs", "net_pnl",
     ]
     print("\nTRADE DETAILS")
@@ -431,14 +351,10 @@ def main():
     print("NIFTY 5-MINUTE 100-OTM BACKTEST")
     print("====================================")
     print(f"Entry: SuperTrend + EMA 7/21 + HMA {HMA_PERIOD} + MACD + RSI + ADX > {ADX_MINIMUM:g}")
-    print(f"MACD reversal exit enabled: {EXIT_ON_MACD_REVERSAL}")
-    print(f"Supertrend reversal exit enabled: {EXIT_ON_SUPERTREND_REVERSAL}")
-    print(f"Exit logic: OR | Execution: {EXIT_EXECUTION}")
-    print(
-        f"Additional premium risk/reward exits: {'ENABLED' if ENABLE_RISK_REWARD_EXITS else 'DISABLED'} | "
-        f"Risk:Reward = 1:{RISK_REWARD_RATIO:g} | Stop reference: {RISK_STOP_REFERENCE}"
-    )
-    print("MACD/SuperTrend reversal exits remain enabled independently.")
+    print(f"Only indicator exit: MACD reversal | Enabled: {EXIT_ON_MACD_REVERSAL}")
+    print(f"Exit execution: {EXIT_EXECUTION}")
+    print("No fixed premium stop-loss or risk/reward target.")
+    print("Forced intraday square-off remains enabled.")
     print("Same absolute strike is tracked during each intraday trade.")
     print("Capital per trade:", CAPITAL_PER_TRADE)
     print(f"NIFTY lot size: {NIFTY_LOT_SIZE} | New entries before: {LAST_ENTRY_TIME} | Forced square-off: {FORCED_SQUARE_OFF_TIME}")
