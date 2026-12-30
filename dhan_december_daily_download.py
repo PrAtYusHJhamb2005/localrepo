@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download December 2026 NIFTY 5-minute spot and weekly-option history from Dhan.
+"""Download one year of NIFTY 5-minute spot and weekly-option history from Dhan.
 
 IMPORTANT DATA METHOD
 ---------------------
@@ -32,9 +32,11 @@ BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "historical_data"
 IST = ZoneInfo("Asia/Kolkata")
 
-# December 1 through December 30, 2026; toDate is passed as the exclusive end.
-DEFAULT_FROM_DATE = "2026-12-01"
-DEFAULT_TO_DATE_EXCLUSIVE = "2026-12-31"
+# Defaults are a rolling 365-calendar-day window ending today (end-exclusive).
+DEFAULT_LOOKBACK_DAYS = 365
+SPOT_REQUEST_CHUNK_DAYS = 60  # Below Dhan's documented 90-day intraday request limit.
+OPTION_REQUEST_CHUNK_DAYS = 1  # This account previously rejected 7-day rolling-option requests.
+
 
 NIFTY_SECURITY_ID = 13
 INDEX_SEGMENT = "IDX_I"
@@ -47,10 +49,20 @@ EXPIRY_CODE = 1                # Dhan expired-options API: near/rolling weekly e
 INTRADAY_URL = "https://api.dhan.co/v2/charts/intraday"
 ROLLING_OPTION_URL = "https://api.dhan.co/v2/charts/rollingoption"
 REQUIRED_OPTION_FIELDS = ["open", "high", "low", "close", "volume", "strike", "spot"]
-STRIKE_OFFSETS = range(-3, 4)  # Strategy needs the nearby +/-2 and +/-3 strikes for 100-point OTM selection.
+# Only the two offsets needed on each side are requested. At a 50-point strike
+# interval, ATM+2/+3 covers qualifying CE strikes; ATM-2/-3 covers qualifying PE strikes.
+OPTION_OFFSETS_BY_TYPE = {"CALL": (2, 3), "PUT": (-2, -3)}
 REQUEST_PAUSE_SECONDS = 1.50
-OPTION_REQUEST_CHUNK_DAYS = 1  # One-day requests are the only tested pattern accepted by this account.
 MAX_RETRIES = 4
+
+def default_date_range(days: int = DEFAULT_LOOKBACK_DAYS) -> tuple[str, str]:
+    """Return [today-days, today) in Asia/Kolkata; today's incomplete session is excluded."""
+    if days < 1:
+        raise ValueError("Lookback days must be positive.")
+    end_day = datetime.now(IST).date()
+    start_day = end_day - timedelta(days=days)
+    return start_day.isoformat(), end_day.isoformat()
+
 
 
 def get_credentials() -> dict[str, str]:
@@ -209,33 +221,74 @@ def resample_spot_1m_to_5m(one_minute: pd.DataFrame) -> pd.DataFrame:
 
 
 def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) -> pd.DataFrame:
-    payload = {
-        "securityId": str(NIFTY_SECURITY_ID),
-        "exchangeSegment": INDEX_SEGMENT,
-        "instrument": SPOT_INSTRUMENT,
-        "interval": RAW_INTERVAL,
-        "oi": False,
-        "fromDate": f"{start} 09:15:00",
-        "toDate": f"{end_exclusive} 15:30:00",
-    }
-    print(f"\n[SPOT] Fetching NIFTY 1-minute candles: {start} to {end_exclusive} (exclusive)", flush=True)
-    response = request_json(INTRADAY_URL, headers, payload, "NIFTY spot intraday history")
-    data = unwrap_data(response)
-    raw = load_candle_rows(data, start, end_exclusive)
-    if raw.empty:
-        raise RuntimeError(f"No NIFTY spot rows received. Response preview: {str(response)[:1500]}")
-    for col in ("open", "high", "low", "close", "volume"):
-        raw[col] = pd.to_numeric(raw.get(col), errors="coerce")
-    raw = raw.dropna(subset=["open", "high", "low", "close"])
+    """Download active NIFTY index minute candles in safe 60-day chunks, then resample."""
+    spot_cache_dir = OUTPUT_DIR / "spot_parts"
+    spot_cache_dir.mkdir(parents=True, exist_ok=True)
+    raw_parts: list[pd.DataFrame] = []
+    chunks = list(date_chunks(start, end_exclusive, SPOT_REQUEST_CHUNK_DAYS))
+    print(
+        f"\\n[SPOT] Fetching 1-minute NIFTY candles in {SPOT_REQUEST_CHUNK_DAYS}-day chunks "
+        f"({len(chunks)} requests maximum).",
+        flush=True,
+    )
+
+    for index, (chunk_start, chunk_end) in enumerate(chunks, start=1):
+        checkpoint = spot_cache_dir / f"NIFTY_SPOT_1MIN_{chunk_start}_{chunk_end}.csv"
+        if checkpoint.exists():
+            part = pd.read_csv(checkpoint, parse_dates=["datetime"])
+            print(
+                f"[SPOT {index:02d}/{len(chunks):02d}] {chunk_start} to {chunk_end} — "
+                f"checkpoint reused ({len(part):,} rows)",
+                flush=True,
+            )
+        else:
+            payload = {
+                "securityId": str(NIFTY_SECURITY_ID),
+                "exchangeSegment": INDEX_SEGMENT,
+                "instrument": SPOT_INSTRUMENT,
+                "interval": RAW_INTERVAL,
+                "oi": False,
+                "fromDate": f"{chunk_start} 09:15:00",
+                "toDate": f"{chunk_end} 15:30:00",
+            }
+            print(
+                f"\\n[SPOT {index:02d}/{len(chunks):02d}] Requesting "
+                f"{chunk_start} to {chunk_end} (end-exclusive)",
+                flush=True,
+            )
+            response = request_json(INTRADAY_URL, headers, payload, "NIFTY spot intraday history")
+            data = unwrap_data(response)
+            part = load_candle_rows(data, chunk_start, chunk_end)
+            if part.empty:
+                raise RuntimeError(
+                    f"NIFTY spot request returned no candles for {chunk_start} to {chunk_end}. "
+                    "No empty checkpoint was saved."
+                )
+            for col in ("open", "high", "low", "close", "volume"):
+                part[col] = pd.to_numeric(part.get(col), errors="coerce")
+            part = part.dropna(subset=["open", "high", "low", "close"])
+            part.to_csv(checkpoint, index=False)
+            print(f"    Saved spot checkpoint: {len(part):,} one-minute rows", flush=True)
+
+        if not part.empty:
+            raw_parts.append(part)
+
+    if not raw_parts:
+        raise RuntimeError("Dhan returned no NIFTY spot minute candles for the requested year.")
+
+    raw = pd.concat(raw_parts, ignore_index=True)
+    raw["datetime"] = pd.to_datetime(raw["datetime"], errors="coerce")
+    raw = raw.dropna(subset=["datetime"])
+    raw = raw.sort_values("datetime").drop_duplicates("datetime", keep="last").reset_index(drop=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     raw.to_csv(OUTPUT_DIR / "NIFTY_SPOT_1MIN_RAW.csv", index=False)
+
     result = resample_spot_1m_to_5m(raw)
     if result.empty:
         raise RuntimeError("Spot resampling produced no 5-minute candles.")
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUTPUT_DIR / "NIFTY_SPOT_5MIN.csv"
     result.to_csv(path, index=False)
-    print(f"[SPOT] Saved {len(result):,} five-minute candles -> {path}", flush=True)
+    print(f"\\n[SPOT] Saved {len(result):,} five-minute candles -> {path}", flush=True)
     return result
 
 
@@ -278,11 +331,13 @@ def fetch_one_rolling_offset(headers: dict[str, str], option_type: str, offset: 
 
 
 def date_chunks(start: str, end_exclusive: str, chunk_days: int = 1):
-    """Yield one-calendar-day [start, end) windows; multi-day requests fail on this account."""
+    """Yield non-overlapping [start, end) calendar-date windows."""
+    if chunk_days < 1:
+        raise ValueError("chunk_days must be at least 1.")
     cursor = pd.Timestamp(start).date()
     end_date = pd.Timestamp(end_exclusive).date()
     while cursor < end_date:
-        chunk_end = min(cursor + timedelta(days=1), end_date)
+        chunk_end = min(cursor + timedelta(days=chunk_days), end_date)
         yield cursor.isoformat(), chunk_end.isoformat()
         cursor = chunk_end
 
@@ -296,45 +351,47 @@ def fetch_all_option_minutes(
     headers: dict[str, str], start: str, end_exclusive: str,
     trading_dates: list[str] | None = None,
 ) -> pd.DataFrame:
-    """Fetch rolling option data one trading day/request and checkpoint every response.
+    """Fetch only the four 100-OTM candidate offsets, one trading day at a time.
 
-    The account's probe tests established that one-day requests work for ATM and
-    offsets +/-2 and +/-3, while a seven-day request returns DH-905. Therefore,
-    this downloader uses one request per side/offset/trading-date. Successful
-    requests are cached immediately so an interruption can be resumed safely.
+    Successful day/side/offset responses are checkpointed immediately and reused
+    on restart. One-day requests are intentional because this account previously
+    received DH-905 for a seven-day rolling-options request.
     """
     if trading_dates is None:
-        # Fallback: query all calendar dates. Main passes actual spot trading
-        # dates so weekends are normally skipped.
-        trading_dates = [a for a, _ in date_chunks(start, end_exclusive, 1)]
-    trading_dates = sorted({d for d in trading_dates if start <= d < end_exclusive})
+        trading_dates = [day for day, _ in date_chunks(start, end_exclusive, 1)]
+    trading_dates = sorted({day for day in trading_dates if start <= day < end_exclusive})
     if not trading_dates:
-        raise RuntimeError("No NIFTY trading dates were found in the spot history.")
+        raise RuntimeError("No NIFTY trading dates were found in the downloaded spot history.")
 
-    chunks = [(day, (pd.Timestamp(day) + pd.Timedelta(days=1)).date().isoformat())
-              for day in trading_dates]
-    total = len(STRIKE_OFFSETS) * 2 * len(chunks)
+    chunks = [
+        (day, (pd.Timestamp(day) + pd.Timedelta(days=1)).date().isoformat())
+        for day in trading_dates
+    ]
+    requests_per_day = sum(len(offsets) for offsets in OPTION_OFFSETS_BY_TYPE.values())
+    total = requests_per_day * len(chunks)
     completed = 0
     cache_dir = OUTPUT_DIR / "rolling_options_parts"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"[OPTIONS] One calendar day per request. Found {len(trading_dates)} NIFTY trading dates "
-        f"from {trading_dates[0]} to {trading_dates[-1]}.", flush=True,
+        f"\\n[OPTIONS] One calendar day per API request. "
+        f"{len(trading_dates)} NIFTY trading dates: {trading_dates[0]} to {trading_dates[-1]}.",
+        flush=True,
     )
     print(
-        f"[OPTIONS] Planned requests: {total} (7 offsets × 2 sides × "
-        f"{len(trading_dates)} trading dates).", flush=True,
+        f"[OPTIONS] Planned requests: {total} "
+        f"({requests_per_day} candidate offsets × {len(trading_dates)} trading dates).",
+        flush=True,
     )
     print(
-        f"[OPTIONS] Checkpoints: {cache_dir}. Existing successful daily requests will be skipped on rerun.",
+        f"[OPTIONS] Checkpoints: {cache_dir}. Completed requests will be reused on rerun.",
         flush=True,
     )
 
     all_frames: list[pd.DataFrame] = []
-    for option_type in ("CALL", "PUT"):
+    for option_type, offsets in OPTION_OFFSETS_BY_TYPE.items():
         side = "CE" if option_type == "CALL" else "PE"
-        for offset in STRIKE_OFFSETS:
+        for offset in offsets:
             label = offset_label(offset)
             for chunk_start, chunk_end in chunks:
                 completed += 1
@@ -342,48 +399,45 @@ def fetch_all_option_minutes(
                 checkpoint = _cache_file(option_type, offset, chunk_start)
 
                 if checkpoint.exists():
-                    try:
-                        cached = pd.read_csv(checkpoint, parse_dates=["datetime"])
-                    except Exception as exc:
-                        raise RuntimeError(f"Cannot read cached request {checkpoint}: {exc}") from exc
+                    cached = pd.read_csv(checkpoint, parse_dates=["datetime"])
                     if not cached.empty:
                         all_frames.append(cached)
                     print(
-                        f"[OPTIONS {completed:03d}/{total}] {request_label} — checkpoint reused "
-                        f"({len(cached):,} rows)", flush=True,
+                        f"[OPTIONS {completed:04d}/{total:04d}] {request_label} — "
+                        f"checkpoint reused ({len(cached):,} rows)",
+                        flush=True,
                     )
                     continue
 
-                print(f"[OPTIONS {completed:03d}/{total}] {request_label}", flush=True)
+                print(f"[OPTIONS {completed:04d}/{total:04d}] {request_label}", flush=True)
                 try:
                     part = fetch_one_rolling_offset(
                         headers, option_type, offset, chunk_start, chunk_end
                     )
                 except Exception as exc:
                     raise RuntimeError(
-                        f"Rolling-options download stopped at {request_label}.\n"
-                        f"Completed daily requests are saved and will be reused on rerun.\n{exc}"
+                        f"Rolling-options download stopped at {request_label}.\\n"
+                        f"Completed checkpoints are saved and will be reused on rerun.\\n{exc}"
                     ) from exc
 
                 part["request_from_date"] = chunk_start
                 part["request_to_date_exclusive"] = chunk_end
-                # Save even an empty response as a checkpoint to avoid requesting
-                # a market holiday again on every restart.
+                checkpoint_columns = [
+                    "timestamp", "datetime", "open", "high", "low", "close", "volume",
+                    "strike", "spot", "option_type", "relative_offset_requested",
+                    "relative_strike_request", "security_id", "request_from_date",
+                    "request_to_date_exclusive",
+                ]
                 if part.empty:
-                    pd.DataFrame(columns=[
-                        "timestamp", "datetime", "open", "high", "low", "close", "volume",
-                        "strike", "spot", "option_type", "relative_offset_requested",
-                        "relative_strike_request", "security_id", "request_from_date",
-                        "request_to_date_exclusive",
-                    ]).to_csv(checkpoint, index=False)
+                    pd.DataFrame(columns=checkpoint_columns).to_csv(checkpoint, index=False)
                 else:
                     part.to_csv(checkpoint, index=False)
                     all_frames.append(part)
-                print(f"    raw 1-minute rows: {len(part):,} | checkpoint saved", flush=True)
+                print(f"    Raw 1-minute rows: {len(part):,} | checkpoint saved", flush=True)
                 time.sleep(REQUEST_PAUSE_SECONDS)
 
     if not all_frames:
-        raise RuntimeError("Dhan returned no rolling option minute data.")
+        raise RuntimeError("Dhan returned no rolling option minute data for the requested year.")
 
     raw = pd.concat(all_frames, ignore_index=True)
     required = ["datetime", "option_type", "strike", "open", "high", "low", "close"]
@@ -397,13 +451,13 @@ def fetch_all_option_minutes(
     raw = raw.dropna(subset=["datetime", "strike", "open", "high", "low", "close"])
     raw = raw[raw["datetime"].dt.time.between(dt_time(9, 15), dt_time(15, 29))]
 
-    # Multiple requested rolling offsets can map to the same absolute strike.
     duplicate_mask = raw.duplicated(["datetime", "option_type", "strike"], keep=False)
     duplicate_count = int(duplicate_mask.sum())
     raw = raw.sort_values(
         ["datetime", "option_type", "strike", "relative_offset_requested"]
     ).drop_duplicates(["datetime", "option_type", "strike"], keep="last")
     raw = raw.sort_values(["option_type", "strike", "datetime"]).reset_index(drop=True)
+
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     raw.to_csv(OUTPUT_DIR / "NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv", index=False)
     print(f"[OPTIONS] Combined unique 1-minute rows: {len(raw):,}", flush=True)
@@ -463,27 +517,38 @@ def resample_one_option_type(raw: pd.DataFrame, side: str) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def validate_december_coverage(spot: pd.DataFrame, ce: pd.DataFrame, pe: pd.DataFrame,
-                               start: str, end_exclusive: str) -> None:
-    """Report month coverage. Do not silently accept a two-day partial download."""
+def validate_data_coverage(
+    spot: pd.DataFrame, ce: pd.DataFrame, pe: pd.DataFrame,
+    start: str, end_exclusive: str,
+) -> None:
+    """Report and sanity-check a full-year dataset without accepting tiny partial downloads."""
     start_day = pd.Timestamp(start).date()
     end_day = (pd.Timestamp(end_exclusive) - pd.Timedelta(days=1)).date()
-    spot_days = sorted(pd.to_datetime(spot["datetime"]).dt.date.unique())
-    ce_days = sorted(pd.to_datetime(ce["datetime"]).dt.date.unique())
-    pe_days = sorted(pd.to_datetime(pe["datetime"]).dt.date.unique())
-    print("\nCOVERAGE CHECK")
-    print(f"Requested calendar window: {start_day} through {end_day}")
-    for label, days in (("SPOT", spot_days), ("CE", ce_days), ("PE", pe_days)):
-        if not days:
-            raise RuntimeError(f"{label} output has no dates.")
-        print(f"{label}: {len(days)} trading dates | {days[0]} to {days[-1]}")
-    if len(spot_days) < 10 or len(ce_days) < 10 or len(pe_days) < 10:
-        raise RuntimeError(
-            "Coverage is too small for a December-month backtest. The script will not label this a full-month dataset. "
-            "Check the warning file, token permissions, and Dhan historical-data response."
-        )
+    span_days = (pd.Timestamp(end_exclusive) - pd.Timestamp(start)).days
+    minimum_sessions = max(10, int(span_days * 0.55))
 
-    # Check that at least one contract on each side has the target range available.
+    print("\\nCOVERAGE CHECK")
+    print(f"Requested calendar window: {start_day} through {end_day} ({span_days} days)")
+    for label, frame in (("SPOT", spot), ("CE", ce), ("PE", pe)):
+        dates = sorted(pd.to_datetime(frame["datetime"], errors="coerce").dropna().dt.date.unique())
+        if not dates:
+            raise RuntimeError(f"{label} output has no dates.")
+        print(
+            f"{label}: {len(dates)} trading dates | {dates[0]} to {dates[-1]} "
+            f"| rows: {len(frame):,}"
+        )
+        if len(dates) < minimum_sessions:
+            raise RuntimeError(
+                f"{label} coverage is too small ({len(dates)} trading dates; "
+                f"expected at least {minimum_sessions} for this date window). "
+                "The downloader will not label this a full-year dataset."
+            )
+        if dates[0] > start_day + timedelta(days=7) or dates[-1] < end_day - timedelta(days=7):
+            raise RuntimeError(
+                f"{label} data does not cover the requested date boundaries closely enough. "
+                "Check Dhan entitlement and the saved checkpoints."
+            )
+
     for label, frame in (("CE", ce), ("PE", pe)):
         grouped = frame.groupby("strike")["datetime"].nunique()
         if grouped.empty:
@@ -529,39 +594,63 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download December 2026 NIFTY 5-minute backtest data from Dhan (daily requests)")
-    parser.add_argument("--version", action="version", version="dhan_december_daily_download.py | DAILY-REQUEST-V1 | one calendar day per options API request")
-    parser.add_argument("--from-date", default=DEFAULT_FROM_DATE)
-    parser.add_argument("--to-date-exclusive", default=DEFAULT_TO_DATE_EXCLUSIVE)
+    parser = argparse.ArgumentParser(
+        description="Download one year of NIFTY 5-minute spot and rolling weekly options data from Dhan."
+    )
+    parser.add_argument(
+        "--days", type=int, default=DEFAULT_LOOKBACK_DAYS,
+        help="Calendar-day lookback (default: 365). Dhan supports historical data up to five years.",
+    )
+    parser.add_argument("--from-date", default=None, help="Inclusive start date YYYY-MM-DD.")
+    parser.add_argument(
+        "--to-date-exclusive", default=None,
+        help="Exclusive end date YYYY-MM-DD (defaults to today's date in Asia/Kolkata).",
+    )
     parser.add_argument(
         "--probe-only", action="store_true",
-        help="Run six small API probes to isolate date-span and required strike-offset validation; do not download the month.",
+        help="Run a few one-day rolling-options API probes; do not download the full range.",
     )
     args = parser.parse_args()
-    start, end_exclusive = args.from_date, args.to_date_exclusive
-    if start >= end_exclusive:
+
+    if args.days < 1 or args.days > 1825:
+        raise ValueError("--days must be between 1 and 1825 (Dhan's documented five-year history window).")
+    default_start, default_end = default_date_range(args.days)
+    start = args.from_date or default_start
+    end_exclusive = args.to_date_exclusive or default_end
+    if pd.Timestamp(start) >= pd.Timestamp(end_exclusive):
         raise ValueError("--from-date must be before --to-date-exclusive")
+    span_days = (pd.Timestamp(end_exclusive) - pd.Timestamp(start)).days
+    if span_days > 1825:
+        raise ValueError("Requested range exceeds Dhan's documented five-year historical window.")
 
     headers = get_credentials()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
     if args.probe_only:
-        run_probe_matrix(headers, start, end_exclusive)
-        print("\nNo full download was started and no orders were placed.")
+        probe_start = (pd.Timestamp(end_exclusive) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        run_probe_matrix(headers, probe_start, end_exclusive)
+        print("\\nProbe only: no full download was started and no orders were placed.")
         return
 
-    print("=" * 76)
-    print("NIFTY DECEMBER 2026 — DAILY-REQUEST DOWNLOAD BUILD")
-    print("=" * 76)
+    print("=" * 78)
+    print("NIFTY ONE-YEAR 5-MINUTE SPOT + WEEKLY OPTIONS DATA DOWNLOAD")
+    print("=" * 78)
     print(f"Dates: {start} through {(pd.Timestamp(end_exclusive) - pd.Timedelta(days=1)).date()}")
-    print("BUILD: DAILY-REQUEST-V1 | one calendar day per option request")
-    print("Source: DhanHQ historical intraday + expired rolling-options endpoints")
-    print("Expiry series: WEEK / expiryCode 1 (near weekly expiry)")
-    print("Method: download 1-minute bars one trading day/request; checkpoint each response; aggregate each absolute strike to 5 minutes")
-    print("No live orders will be placed.\n")
+    print("Source: DhanHQ intraday history + rolling expired-options endpoint")
+    print("Spot: 1-minute bars requested in 60-day chunks; resampled to 5 minutes.")
+    print("Options: 1-minute rolling bars requested one trading day at a time;")
+    print("         CE ATM+2/+3 and PE ATM-2/-3, then aggregated by absolute strike to 5 minutes.")
+    print("Completed spot chunks and option day/strike-offset requests are cached for safe resume.")
+    print("No live orders will be placed.\\n")
 
     spot = download_spot_5m(headers, start, end_exclusive)
-    spot_trading_dates = sorted(pd.to_datetime(spot["datetime"]).dt.strftime("%Y-%m-%d").unique().tolist())
-    option_minutes = fetch_all_option_minutes(headers, start, end_exclusive, spot_trading_dates)
+    spot_trading_dates = sorted(
+        pd.to_datetime(spot["datetime"], errors="coerce")
+        .dropna().dt.strftime("%Y-%m-%d").unique().tolist()
+    )
+    option_minutes = fetch_all_option_minutes(
+        headers, start, end_exclusive, trading_dates=spot_trading_dates
+    )
     ce = resample_one_option_type(option_minutes, "CE")
     pe = resample_one_option_type(option_minutes, "PE")
 
@@ -569,20 +658,27 @@ def main() -> None:
     pe_path = OUTPUT_DIR / "NIFTY_OTM_PE_5MIN.csv"
     ce.to_csv(ce_path, index=False)
     pe.to_csv(pe_path, index=False)
-    print(f"\n[CE] Saved {len(ce):,} strike-candles -> {ce_path}")
+    print(f"\\n[CE] Saved {len(ce):,} strike-candles -> {ce_path}")
     print(f"[PE] Saved {len(pe):,} strike-candles -> {pe_path}")
-    validate_december_coverage(spot, ce, pe, start, end_exclusive)
 
-    print("\nDOWNLOAD COMPLETE")
+    validate_data_coverage(spot, ce, pe, start, end_exclusive)
+
+    print("\\nDOWNLOAD COMPLETE")
     print(f"NIFTY spot 5m candles : {len(spot):,}")
     print(f"NIFTY CE 5m rows      : {len(ce):,}")
     print(f"NIFTY PE 5m rows      : {len(pe):,}")
     print(f"Output directory      : {OUTPUT_DIR.resolve()}")
-    print("\nNext run:")
-    print("python3 strategy_engine.py")
-    print("python3 backtest_engine.py")
+    print("\\nNext run:")
+    print("python strategy_engine.py")
+    print("python backtest_engine.py")
 
 
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"\\nDOWNLOAD FAILED: {exc}", file=sys.stderr)
+        sys.exit(1)
 if __name__ == "__main__":
     try:
         main()
