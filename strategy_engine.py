@@ -4,7 +4,7 @@ import numpy as np
 from pathlib import Path
 
 from strategy_config import (
-    OTM_POINTS, HMA_PERIOD, NIFTY_STRIKE_STEP,
+    OTM_POINTS, HMA_PERIOD, NIFTY_STRIKE_STEP, ADX_MINIMUM,
     EXIT_ON_MACD_REVERSAL, EXIT_ON_SUPERTREND_REVERSAL,
 )
 
@@ -492,6 +492,7 @@ def calculate_strategy(spot):
     print("Calculating ADX 14,14...")
 
     df = calculate_adx(df)
+    df["ADX_STRONG"] = df["ADX"] > ADX_MINIMUM
 
     # -----------------------------------------------
     # TREND CONDITIONS
@@ -529,6 +530,7 @@ def calculate_strategy(spot):
         & df["MACD_LINE"].notna()
         & df["MACD_SIGNAL"].notna()
         & df["RSI_14"].notna()
+        & df["ADX"].notna()
     )
 
     # -----------------------------------------------
@@ -542,6 +544,7 @@ def calculate_strategy(spot):
         & df["HMA_BULLISH"]
         & df["MACD_BULLISH"]
         & df["RSI_BULLISH"]
+        & df["ADX_STRONG"]
     )
 
     # -----------------------------------------------
@@ -555,6 +558,7 @@ def calculate_strategy(spot):
         & df["HMA_BEARISH"]
         & df["MACD_BEARISH"]
         & df["RSI_BEARISH"]
+        & df["ADX_STRONG"]
     )
 
     # -----------------------------------------------
@@ -702,7 +706,7 @@ def main():
     print(f"EMA Cross: {FAST_EMA}, {SLOW_EMA}")
     print(f"MACD: {MACD_FAST}, {MACD_SLOW}, {MACD_SIGNAL}")
     print(f"RSI: {RSI_PERIOD}")
-    print(f"ADX: {ADX_PERIOD}, {ADX_SMOOTHING}")
+    print(f"ADX: {ADX_PERIOD}, {ADX_SMOOTHING} | Entry filter: ADX > {ADX_MINIMUM:g}")
     print(f"HMA: {HMA_PERIOD} (close above for CE, below for PE)")
     print(f"Option selection: {OTM_POINTS} points OTM (CE/PE)")
     print("Exit management: indicator reversal (OR logic)")
@@ -818,6 +822,11 @@ def main():
         combined["RSI_BEARISH"].sum()
     )
 
+    print(
+        f"ADX above {ADX_MINIMUM:g}:",
+        combined["ADX_STRONG"].sum()
+    )
+
     if not signals.empty:
 
         columns = [
@@ -835,6 +844,7 @@ def main():
             "MACD_SIGNAL",
             "RSI_14",
             "ADX",
+            "ADX_STRONG",
             "SELECTED_OPTION",
             "SELECTED_STRIKE"
         ]
