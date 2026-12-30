@@ -17,7 +17,7 @@ All entry indicators are calculated from NIFTY spot candles:
 - RSI 14, bullish above 50 and bearish below 50.
 - ADX (14, 14), with the additional mandatory trend-strength filter **ADX > 20** for both directions.
 
-ADX measures trend strength, not direction. The existing directional conditions determine whether the strategy buys a CE or PE.
+ADX measures trend strength, not direction. SuperTrend is still an entry-direction filter; it is not used as an exit.
 
 ### Bullish entry — buy CE
 All conditions must be true on a completed 5-minute NIFTY candle:
@@ -45,14 +45,12 @@ A signal is generated only when the full alignment changes from false to true; i
 - The backtest tracks the same absolute strike during the entire trade.
 
 ## Exit management
-The position closes on the first applicable exit:
-1. **1R premium stop-loss:** selected option's low on the signal candle is the stop reference. Risk per unit = actual entry premium - signal-candle option low.
-2. **10R premium target:** target = actual entry premium + (10 × risk per unit). This is a 1:10 risk/reward setup.
-3. **MACD reversal:** exit a CE when MACD becomes bearish; exit a PE when MACD becomes bullish.
-4. **SuperTrend reversal:** exit a CE when SuperTrend becomes bearish; exit a PE when SuperTrend becomes bullish.
-5. **Intraday square-off:** force close at/after 15:20 IST; no overnight positions.
+**MACD reversal is the only indicator-based exit. There is no fixed premium stop-loss, no fixed premium target, and no 1:N risk/reward exit.**
 
-MACD and SuperTrend reversal checks are independent OR exits. Their signal is identified on the completed NIFTY candle and backtested at the next available 5-minute OPEN of the same option contract. The premium stop/target are checked against the option candle OHLC. If both stop and target are touched within the same candle and the order is unknowable from OHLC, the backtest assumes the stop was hit first. The entry is skipped if the signal-candle option bar is missing or the next option candle opens at/below the proposed stop.
+- **CE exit:** when the completed NIFTY 5-minute candle shows MACD line below MACD signal line (bearish MACD).
+- **PE exit:** when the completed NIFTY 5-minute candle shows MACD line above MACD signal line (bullish MACD).
+- The reversal is detected at the completed spot candle and backtested at the next available 5-minute OPEN of the same absolute option contract.
+- **Intraday square-off:** force close at/after 15:20 IST; positions are not carried overnight. This is a session-close safeguard, not an indicator signal.
 
 ## Backtest assumptions
 - Initial capital: ₹100,000.
@@ -65,7 +63,7 @@ MACD and SuperTrend reversal checks are independent OR exits. Their signal is id
 ## Workflow
 1. Download historical NIFTY spot and rolling weekly options data.
 2. Run `python strategy_engine.py` to regenerate indicators and ADX-filtered signals.
-3. Run `python backtest_engine.py` to simulate entries and exits and generate trade statistics.
+3. Run `python backtest_engine.py` to simulate entries and MACD exits and generate trade statistics.
 
 This is a historical research/backtest implementation. The scripts do not place live orders or provide live position management. Results depend on data quality, contract availability, execution assumptions, and complete transaction-cost modelling.
 
