@@ -336,7 +336,7 @@ def run_backtest(signals, indicators, ce, pe):
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
 
-                # The 1R stop and 5R target are additional premium-based exits.
+                # The 1R stop and 10R target are additional premium-based exits.
                 # Evaluate the held contract's completed OHLC range; when both
                 # levels are touched in one bar, the helper assumes stop-first.
                 rr_exit = get_risk_reward_exit(position, held_candle)
