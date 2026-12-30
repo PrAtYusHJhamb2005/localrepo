@@ -6,11 +6,12 @@ IMPORTANT DATA METHOD
 Dhan's rolling-options endpoint is ATM-relative. Pulling 5-minute rolling data
 can mix different absolute strikes inside one 5-minute candle when spot crosses
 an ATM boundary. This downloader therefore:
-  1) pulls 1-minute NIFTY spot data,
-  2) pulls 1-minute rolling option data for ATM-3 ... ATM+3 (CE and PE)
-     using one calendar day per API request (the one-day pattern was accepted by Dhan),
-  3) keeps the actual strike returned on each 1-minute row, and
+  1) pulls 1-minute NIFTY spot data in 60-calendar-day chunks,
+  2) uses actual NIFTY trading dates to request CE ATM+2/+3 and PE ATM-2/-3
+     1-minute rolling option bars one calendar day per API request,
+  3) keeps the actual absolute strike returned on each 1-minute row, and
   4) aggregates each absolute option strike into 5-minute candles separately.
+Completed chunks are cached so an interrupted annual download can resume.
 
 It writes the filenames expected by strategy_engine.py and backtest_engine.py.
 No orders are placed.
@@ -358,13 +359,13 @@ def fetch_all_option_minutes(
     received DH-905 for a seven-day rolling-options request.
     """
     if trading_dates is None:
-        trading_dates = [day for day, _ in date_chunks(start, end_exclusive, 1)]
+        trading_dates = [day for day, _ in date_chunks(start, end_exclusive, OPTION_REQUEST_CHUNK_DAYS)]
     trading_dates = sorted({day for day in trading_dates if start <= day < end_exclusive})
     if not trading_dates:
         raise RuntimeError("No NIFTY trading dates were found in the downloaded spot history.")
 
     chunks = [
-        (day, (pd.Timestamp(day) + pd.Timedelta(days=1)).date().isoformat())
+        (day, (pd.Timestamp(day) + pd.Timedelta(days=OPTION_REQUEST_CHUNK_DAYS)).date().isoformat())
         for day in trading_dates
     ]
     requests_per_day = sum(len(offsets) for offsets in OPTION_OFFSETS_BY_TYPE.values())
