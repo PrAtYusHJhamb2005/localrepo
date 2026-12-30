@@ -47,7 +47,7 @@ A signal is generated only when the full alignment changes from false to true; i
 ## Exit management
 The position closes on the first applicable exit:
 1. **1R premium stop-loss:** selected option's low on the signal candle is the stop reference. Risk per unit = actual entry premium - signal-candle option low.
-2. **5R premium target:** target = actual entry premium + (5 × risk per unit). This is a 1:5 risk/reward setup.
+2. **10R premium target:** target = actual entry premium + (10 × risk per unit). This is a 1:10 risk/reward setup.
 3. **MACD reversal:** exit a CE when MACD becomes bearish; exit a PE when MACD becomes bullish.
 4. **SuperTrend reversal:** exit a CE when SuperTrend becomes bearish; exit a PE when SuperTrend becomes bullish.
 5. **Intraday square-off:** force close at/after 15:20 IST; no overnight positions.
