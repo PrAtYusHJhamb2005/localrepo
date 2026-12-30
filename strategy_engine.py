@@ -5,7 +5,6 @@ from pathlib import Path
 
 from strategy_config import (
     OTM_POINTS, HMA_PERIOD, NIFTY_STRIKE_STEP, ADX_MINIMUM,
-    EXIT_ON_MACD_REVERSAL, EXIT_ON_SUPERTREND_REVERSAL,
 )
 
 # =====================================================
@@ -709,10 +708,8 @@ def main():
     print(f"ADX: {ADX_PERIOD}, {ADX_SMOOTHING} | Entry filter: ADX > {ADX_MINIMUM:g}")
     print(f"HMA: {HMA_PERIOD} (close above for CE, below for PE)")
     print(f"Option selection: {OTM_POINTS} points OTM (CE/PE)")
-    print("Exit management: indicator reversal (OR logic)")
-    print(f"MACD reversal exit: {EXIT_ON_MACD_REVERSAL}")
-    print(f"Supertrend reversal exit: {EXIT_ON_SUPERTREND_REVERSAL}")
-    print("Exit execution: next available option candle OPEN")
+    print("Exit management: MACD reversal only (SuperTrend is entry filter only)")
+    print("Exit execution: next available same-contract option candle OPEN")
 
     print("\nLoading datasets...")
 
