@@ -1,10 +1,9 @@
 """Shared settings for the NIFTY 5-minute, 100-OTM options strategy.
 
 Entry uses SuperTrend, EMA, HMA 55, MACD, RSI and ADX > 20 alignment.
-Backtest exits are triggered when either MACD or SuperTrend reverses
-against the open option position. Exits execute at the next available
-option candle OPEN. A separate 1:10 premium risk/reward layer uses the signal candle low as 1R.
-MACD/SuperTrend reversal exits remain enabled alongside the risk/reward exits.
+Backtest exits are triggered only by MACD reversal against the open option position.
+Exit executes at the next available option candle OPEN. Intraday positions are
+also force-closed at the configured end-of-day square-off time.
 
 The historical contract resolver uses rolling expired-option data for backtests;
 it does not place orders or manage live positions.
@@ -21,17 +20,10 @@ NIFTY_STRIKE_STEP = 50  # NIFTY strike interval; 100 points = 2 strikes
 # ADX measures strength, not direction; SuperTrend/EMA/MACD provide direction.
 ADX_MINIMUM = 20.0
 
-# Indicator-based exit management (OR logic).
+# MACD is the only indicator-based exit for both CE and PE positions.
 EXIT_ON_MACD_REVERSAL = True
-EXIT_ON_SUPERTREND_REVERSAL = True
+EXIT_ON_SUPERTREND_REVERSAL = False
 EXIT_EXECUTION = "NEXT_CANDLE_OPEN"
-
-# Additional long-option premium risk/reward exits.
-# 1R is entry premium minus the selected contract's LOW on the signal candle.
-# The target is 10R above entry. MACD/SuperTrend reversals remain independent exits.
-ENABLE_RISK_REWARD_EXITS = True
-RISK_REWARD_RATIO = 10.0
-RISK_STOP_REFERENCE = "SIGNAL_CANDLE_LOW"
 
 # Backtest assumptions for December 2026. NIFTY market lot was 65 for
 # Dec-2026 contracts; verify against the dated NSE contract master if changing dates.
