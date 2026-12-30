@@ -1,6 +1,6 @@
 """Shared settings for the NIFTY 5-minute, 100-OTM options strategy.
 
-Entry uses SuperTrend, EMA, HMA 55, MACD and RSI alignment.
+Entry uses SuperTrend, EMA, HMA 55, MACD, RSI and ADX > 20 alignment.
 Backtest exits are triggered when either MACD or SuperTrend reverses
 against the open option position. Exits execute at the next available
 option candle OPEN. A separate 1:5 premium risk/reward layer uses the signal candle low as 1R.
