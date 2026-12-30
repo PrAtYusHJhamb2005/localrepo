@@ -3,7 +3,7 @@
 Entry uses SuperTrend, EMA, HMA 55, MACD, RSI and ADX > 20 alignment.
 Backtest exits are triggered when either MACD or SuperTrend reverses
 against the open option position. Exits execute at the next available
-option candle OPEN. A separate 1:5 premium risk/reward layer uses the signal candle low as 1R.
+option candle OPEN. A separate 1:10 premium risk/reward layer uses the signal candle low as 1R.
 MACD/SuperTrend reversal exits remain enabled alongside the risk/reward exits.
 
 The historical contract resolver uses rolling expired-option data for backtests;
@@ -28,9 +28,9 @@ EXIT_EXECUTION = "NEXT_CANDLE_OPEN"
 
 # Additional long-option premium risk/reward exits.
 # 1R is entry premium minus the selected contract's LOW on the signal candle.
-# The target is 5R above entry. MACD/SuperTrend reversals remain independent exits.
+# The target is 10R above entry. MACD/SuperTrend reversals remain independent exits.
 ENABLE_RISK_REWARD_EXITS = True
-RISK_REWARD_RATIO = 5.0
+RISK_REWARD_RATIO = 10.0
 RISK_STOP_REFERENCE = "SIGNAL_CANDLE_LOW"
 
 # Backtest assumptions for December 2026. NIFTY market lot was 65 for
