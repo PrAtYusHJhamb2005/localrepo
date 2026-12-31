@@ -708,8 +708,8 @@ def main():
     print(f"ADX: {ADX_PERIOD}, {ADX_SMOOTHING} | Entry filter: ADX > {ADX_MINIMUM:g}")
     print(f"HMA: {HMA_PERIOD} (close above for CE, below for PE)")
     print(f"Option selection: {OTM_POINTS} points OTM (CE/PE)")
-    print("Exit management: MACD reversal only (SuperTrend is entry filter only)")
-    print("Exit execution: next available same-contract option candle OPEN")
+    print("This script generates entry signals only.")
+    print("Stop-loss/target/trailing exits are simulated by backtest_engine.py using 1-minute option data.")
 
     print("\nLoading datasets...")
 
