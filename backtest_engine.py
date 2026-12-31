@@ -38,8 +38,7 @@ TARGET_PCT = STOP_LOSS_PCT * RISK_REWARD_RATIO
 
 ALIGNED_FILE = DATA_DIR / "NIFTY_ALIGNED_INDICATORS.csv"
 SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
-CE_FILE = DATA_DIR / "NIFTY_OTM_CE_5MIN.csv"
-PE_FILE = DATA_DIR / "NIFTY_OTM_PE_5MIN.csv"
+OPTION_1M_FILE = DATA_DIR / "NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv"
 def prepare(df, name, keep_multiple_strikes=False):
     df = df.copy()
     if "datetime" not in df.columns:
@@ -74,14 +73,36 @@ def prepare(df, name, keep_multiple_strikes=False):
 
 
 def load_inputs():
-    for file in [ALIGNED_FILE, SIGNALS_FILE, CE_FILE, PE_FILE]:
+    for file in [ALIGNED_FILE, SIGNALS_FILE, OPTION_1M_FILE]:
         if not file.exists():
-            raise FileNotFoundError(f"Missing file: {file}. Run the existing downloader and strategy_engine.py first.")
+            raise FileNotFoundError(
+                f"Missing file: {file}. Re-run dhan_december_daily_download.py. "
+                "The backtest now requires the raw one-minute option history for accurate stop/target testing."
+            )
 
-    indicators = prepare(pd.read_csv(ALIGNED_FILE), "ALIGNED INDICATORS")
-    signals = prepare(pd.read_csv(SIGNALS_FILE), "ENTRY SIGNALS")
-    ce = prepare(pd.read_csv(CE_FILE), "OTM CE HISTORY", keep_multiple_strikes=True)
-    pe = prepare(pd.read_csv(PE_FILE), "OTM PE HISTORY", keep_multiple_strikes=True)
+    indicators = prepare(pd.read_csv(ALIGNED_FILE), "5-MINUTE NIFTY INDICATORS")
+    signals = prepare(pd.read_csv(SIGNALS_FILE), "5-MINUTE ENTRY SIGNALS")
+
+    raw_options = pd.read_csv(OPTION_1M_FILE)
+    required_option_columns = {"datetime", "option_type", "strike", "open", "high", "low", "close"}
+    missing_option_columns = required_option_columns - set(raw_options.columns)
+    if missing_option_columns:
+        raise ValueError(
+            "One-minute option history is missing columns: "
+            + ", ".join(sorted(missing_option_columns))
+        )
+
+    raw_options["option_type"] = raw_options["option_type"].astype(str).str.upper().str.strip()
+    ce_raw = raw_options[raw_options["option_type"] == "CE"].copy()
+    pe_raw = raw_options[raw_options["option_type"] == "PE"].copy()
+    if ce_raw.empty or pe_raw.empty:
+        raise ValueError(
+            "The one-minute option file must contain both CE and PE rows. "
+            "Re-run dhan_december_daily_download.py to regenerate it."
+        )
+
+    ce = prepare(ce_raw, "1-MINUTE CE HISTORY", keep_multiple_strikes=True)
+    pe = prepare(pe_raw, "1-MINUTE PE HISTORY", keep_multiple_strikes=True)
 
     required = {
         "ST_BULLISH", "ST_BEARISH",
@@ -99,6 +120,11 @@ def load_inputs():
     signals = signals[signals["SIGNAL"].isin(["BUY_SIGNAL", "SHORT_SIGNAL"])].copy()
     signals["SELECTED_STRIKE"] = pd.to_numeric(signals["SELECTED_STRIKE"], errors="coerce")
     signals = signals.dropna(subset=["SELECTED_STRIKE"])
+    print(
+        f"\nOption exit/management resolution: 1 minute | "
+        f"CE rows: {len(ce):,} | PE rows: {len(pe):,}",
+        flush=True,
+    )
     return signals, indicators, ce, pe
 
 
@@ -241,10 +267,12 @@ def run_backtest(signals, indicators, ce, pe):
             pending_entry = None
             continue
 
-        # Execute a queued entry at the next available candle OPEN for the
-        # selected 100-OTM absolute strike from the signal candle.
+        # The signal datetime labels the START of its completed five-minute
+        # NIFTY candle. Entry is not allowed before the next 5-minute bucket
+        # opens (signal time + 5 minutes), even though option data is 1-minute.
+        # Use the first available one-minute option OPEN at/after that time.
         if position is None and pending_entry is not None:
-            if timestamp > pending_entry["signal_time"] and session_date == pending_entry["session_date"]:
+            if timestamp >= pending_entry["execution_time"] and session_date == pending_entry["session_date"]:
                 option_type = pending_entry["option"]
                 strike_key = pending_entry["strike_key"]
                 entry_row = option_data[option_type].get((timestamp, strike_key))
@@ -318,6 +346,7 @@ def run_backtest(signals, indicators, ce, pe):
             strike = float(current_signal["SELECTED_STRIKE"])
             pending_entry = {
                 "signal_time": timestamp,
+                "execution_time": timestamp + pd.Timedelta(minutes=5),
                 "signal_type": signal_type,
                 "option": option_type,
                 "strike_key": round(strike, 2),
@@ -432,6 +461,8 @@ def main():
     print(f"Initial premium stop: -{STOP_LOSS_PCT:.0%} | Fixed target: +{TARGET_PCT:.0%} (1:{RISK_REWARD_RATIO:g})")
     print(f"Trailing stop: {TRAILING_STOP_PCT:.0%} below peak, armed at +{TRAILING_ACTIVATION_R:g}R; floor = entry premium")
     print("MACD reversal is not an exit; forced intraday square-off remains enabled.")
+    print("Entry signals: 5-minute NIFTY candles | Entry: next 5-minute option OPEN")
+    print("Stop/target/trailing management: 1-minute candles of the same absolute option strike.")
     print("Same absolute strike is tracked during each intraday trade.")
     print("Capital per trade:", CAPITAL_PER_TRADE)
     print(f"NIFTY lot size: {NIFTY_LOT_SIZE} | New entries before: {LAST_ENTRY_TIME} | Forced square-off: {FORCED_SQUARE_OFF_TIME}")
