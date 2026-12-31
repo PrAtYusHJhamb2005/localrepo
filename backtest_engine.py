@@ -410,6 +410,9 @@ def report(results, skipped_signals):
 
     avg_winner = float(winners["net_pnl"].mean()) if not winners.empty else 0.0
     avg_loser = float(losers["net_pnl"].mean()) if not losers.empty else 0.0
+    missing_bars = results.get("missing_candle_count", pd.Series(0, index=results.index)).fillna(0)
+    trades_with_gaps = int((missing_bars > 0).sum())
+    total_missing_bars = int(missing_bars.sum())
 
     print(f"Initial capital      : ₹{INITIAL_CAPITAL:,.2f}", flush=True)
     print(f"Final capital        : ₹{final_capital:,.2f}", flush=True)
@@ -425,6 +428,14 @@ def report(results, skipped_signals):
     print(f"Average losing trade : ₹{avg_loser:,.2f}", flush=True)
     print(f"Maximum drawdown     : {max_drawdown:.2f}%", flush=True)
     print(f"Skipped entries      : {skipped_signals}", flush=True)
+    print(f"Trades with missing 1m bars: {trades_with_gaps}", flush=True)
+    print(f"Total missing contract bars: {total_missing_bars}", flush=True)
+    if total_missing_bars > 0:
+        print(
+            "WARNING: Some held-contract minutes are absent. Treat those trades as "
+            "data-incomplete; stop/target checks could not run during the gaps.",
+            flush=True,
+        )
 
     print("\nEXIT REASONS", flush=True)
     print("-" * 90, flush=True)
