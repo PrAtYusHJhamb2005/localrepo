@@ -294,6 +294,7 @@ def run_backtest(signals, indicators, ce, pe):
                                 "entry_time": timestamp,
                                 "entry_price": entry_price,
                                 "highest_premium": entry_price,
+                                "missing_candle_count": 0,
                                 "trailing_active": False,
                                 "trailing_stop": None,
                                 "quantity": quantity,
@@ -320,7 +321,11 @@ def run_backtest(signals, indicators, ce, pe):
         # NEXT candle, avoiding same-bar high/low look-ahead.
         if position is not None and timestamp >= position["entry_time"]:
             held_candle = option_data[position["option"]].get((timestamp, position["strike_key"]))
-            if held_candle is not None:
+            if held_candle is None:
+                # Rolling-option history is ATM-relative. A missing absolute-strike
+                # candle means this trade's stop/target cannot be checked at this minute.
+                position["missing_candle_count"] = position.get("missing_candle_count", 0) + 1
+            else:
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
                 exit_result = get_risk_reward_exit(position, held_candle)
@@ -435,6 +440,7 @@ def report(results, skipped_signals):
         "Peak ₹": results.get("highest_premium", pd.Series(np.nan, index=results.index)),
         "Trail on": results.get("trailing_active", pd.Series(False, index=results.index)),
         "Trail SL ₹": results.get("trailing_stop", pd.Series(np.nan, index=results.index)),
+        "Missing 1m bars": results.get("missing_candle_count", pd.Series(0, index=results.index)),
         "Exit time": pd.to_datetime(results["exit_time"]).astype(str),
         "Exit ₹": results["exit_price"],
         "Exit reason": results["exit_reason"].astype(str),
