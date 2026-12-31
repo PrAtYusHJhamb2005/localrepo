@@ -8,6 +8,8 @@ from strategy_config import (
     HMA_PERIOD,
     STOP_LOSS_PCT,
     RISK_REWARD_RATIO,
+    TRAILING_STOP_PCT,
+    TRAILING_ACTIVATION_R,
     NIFTY_LOT_SIZE as CONFIG_NIFTY_LOT_SIZE,
     INITIAL_CAPITAL as CONFIG_INITIAL_CAPITAL,
     CAPITAL_PER_TRADE as CONFIG_CAPITAL_PER_TRADE,
@@ -116,35 +118,65 @@ def build_contract_lookup(df):
 
 
 def get_risk_reward_exit(position, option_candle):
-    """Return an intrabar premium stop/target fill using the option candle OHLC.
+    """Check the stop/target levels that were active before this 5-minute bar.
 
-    If both stop and target appear inside the same 5-minute candle, assume the
-    stop was hit first. This is deliberately conservative because OHLC data
-    does not reveal the order in which the high and low occurred.
+    The trailing stop is updated only after the candle is complete. This avoids
+    using a bar's high to move the stop and then assuming its low happened later.
+    If both stop and target are inside one candle, the stop is assumed first.
     """
     entry = float(position["entry_price"])
-    stop_price = entry * (1.0 - STOP_LOSS_PCT)
+    initial_stop = entry * (1.0 - STOP_LOSS_PCT)
     target_price = entry * (1.0 + TARGET_PCT)
+    trailing_stop = position.get("trailing_stop")
+    active_stop = max(initial_stop, float(trailing_stop)) if trailing_stop is not None else initial_stop
+
     candle_open = float(option_candle["open"])
     candle_low = float(option_candle["low"])
     candle_high = float(option_candle["high"])
 
-    # Handle gaps at the bar open before testing the intrabar range.
-    if candle_open <= stop_price:
-        return candle_open, "STOP LOSS (GAP)"
+    # A gap through a protective stop is filled at the worse candle open.
+    if candle_open <= active_stop:
+        reason = "TRAILING STOP (GAP)" if position.get("trailing_active") else "STOP LOSS (GAP)"
+        return candle_open, reason
+    # A gap above the target is filled at the better candle open.
     if candle_open >= target_price:
         return candle_open, "TARGET (GAP)"
 
-    stop_hit = candle_low <= stop_price
+    stop_hit = candle_low <= active_stop
     target_hit = candle_high >= target_price
 
     if stop_hit and target_hit:
-        return stop_price, "STOP LOSS (BOTH LEVELS HIT; CONSERVATIVE)"
+        reason = "TRAILING STOP (BOTH LEVELS HIT; CONSERVATIVE)" if position.get("trailing_active") else "STOP LOSS (BOTH LEVELS HIT; CONSERVATIVE)"
+        return active_stop, reason
     if stop_hit:
-        return stop_price, "STOP LOSS"
+        reason = "TRAILING STOP" if position.get("trailing_active") else "STOP LOSS"
+        return active_stop, reason
     if target_hit:
         return target_price, "TARGET"
     return None
+
+
+def update_trailing_stop(position, option_candle):
+    """Update the peak premium and trail after a completed 5-minute candle.
+
+    The trail arms at +1R. It follows 10% below the highest premium since entry,
+    with a floor at entry premium so a triggered trail cannot turn into a gross
+    loss. The new level becomes active from the next 5-minute candle.
+    """
+    entry = float(position["entry_price"])
+    candle_high = float(option_candle["high"])
+    peak = max(float(position["highest_premium"]), candle_high)
+    position["highest_premium"] = peak
+
+    activation_price = entry * (1.0 + STOP_LOSS_PCT * TRAILING_ACTIVATION_R)
+    was_active = bool(position["trailing_active"])
+    if peak >= activation_price:
+        position["trailing_active"] = True
+        candidate = max(entry, peak * (1.0 - TRAILING_STOP_PCT))
+        prior = position.get("trailing_stop")
+        position["trailing_stop"] = max(float(prior), candidate) if prior is not None else candidate
+
+    return (not was_active) and bool(position["trailing_active"])
 
 
 def run_backtest(signals, indicators, ce, pe):
@@ -236,6 +268,9 @@ def run_backtest(signals, indicators, ce, pe):
                                 "security_id": entry_row.get("security_id", "ROLLING_HISTORICAL_ONLY"),
                                 "entry_time": timestamp,
                                 "entry_price": entry_price,
+                                "highest_premium": entry_price,
+                                "trailing_active": False,
+                                "trailing_stop": None,
                                 "quantity": quantity,
                                 "lots": lots,
                                 "lot_size": NIFTY_LOT_SIZE,
@@ -255,9 +290,9 @@ def run_backtest(signals, indicators, ce, pe):
                         skipped_signals += 1
                     pending_entry = None
 
-        # Update the held contract and test the premium stop/target against
-        # this same 5-minute option candle's OHLC. A filled level closes the
-        # position immediately at the threshold (or at the open on a gap).
+        # Check the initial/trailing stop and 3R target using levels known
+        # before this candle. Then update the peak and trailing level for the
+        # NEXT candle, avoiding same-bar high/low look-ahead.
         if position is not None and timestamp >= position["entry_time"]:
             held_candle = option_data[position["option"]].get((timestamp, position["strike_key"]))
             if held_candle is not None:
@@ -267,6 +302,14 @@ def run_backtest(signals, indicators, ce, pe):
                 if exit_result is not None:
                     exit_price, exit_reason = exit_result
                     close_position(timestamp, exit_price, exit_reason, timestamp)
+                else:
+                    newly_active = update_trailing_stop(position, held_candle)
+                    if newly_active:
+                        print(
+                            f"Trailing stop activated for {position['option']} "
+                            f"{position['strike']:g} at +{TRAILING_ACTIVATION_R:g}R; "
+                            f"initial trail: ₹{position['trailing_stop']:.2f}"
+                        )
 
         # Queue a new signal as soon as the completed NIFTY candle produces it.
         # Execution remains at the next available option candle OPEN.
@@ -345,9 +388,9 @@ def main():
     print("NIFTY 5-MINUTE 100-OTM BACKTEST")
     print("====================================")
     print(f"Entry: SuperTrend + EMA 7/21 + HMA {HMA_PERIOD} + MACD + RSI + ADX > {ADX_MINIMUM:g}")
-    print(f"Premium stop-loss: {STOP_LOSS_PCT:.0%} | Premium target: {TARGET_PCT:.0%}")
-    print(f"Risk-to-reward: 1:{RISK_REWARD_RATIO:g} | Checked against option candle HIGH/LOW")
-    print("No MACD-reversal exit; forced intraday square-off remains enabled.")
+    print(f"Initial premium stop: -{STOP_LOSS_PCT:.0%} | Fixed target: +{TARGET_PCT:.0%} (1:{RISK_REWARD_RATIO:g})")
+    print(f"Trailing stop: {TRAILING_STOP_PCT:.0%} below peak, armed at +{TRAILING_ACTIVATION_R:g}R; floor = entry premium")
+    print("MACD reversal is not an exit; forced intraday square-off remains enabled.")
     print("Same absolute strike is tracked during each intraday trade.")
     print("Capital per trade:", CAPITAL_PER_TRADE)
     print(f"NIFTY lot size: {NIFTY_LOT_SIZE} | New entries before: {LAST_ENTRY_TIME} | Forced square-off: {FORCED_SQUARE_OFF_TIME}")
