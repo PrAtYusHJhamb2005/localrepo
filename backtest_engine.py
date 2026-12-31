@@ -6,8 +6,8 @@ from pathlib import Path
 from strategy_config import (
     OTM_POINTS,
     HMA_PERIOD,
-    EXIT_ON_MACD_REVERSAL,
-    EXIT_EXECUTION,
+    STOP_LOSS_PCT,
+    RISK_REWARD_RATIO,
     NIFTY_LOT_SIZE as CONFIG_NIFTY_LOT_SIZE,
     INITIAL_CAPITAL as CONFIG_INITIAL_CAPITAL,
     CAPITAL_PER_TRADE as CONFIG_CAPITAL_PER_TRADE,
@@ -32,6 +32,7 @@ OTHER_COST_PER_ORDER = CONFIG_OTHER_COST_PER_ORDER
 NIFTY_LOT_SIZE = int(os.getenv("NIFTY_LOT_SIZE", str(CONFIG_NIFTY_LOT_SIZE)))
 LAST_ENTRY_TIME = pd.Timestamp(f"{CONFIG_LAST_ENTRY_TIME}:00").time()
 FORCED_SQUARE_OFF_TIME = pd.Timestamp(f"{CONFIG_FORCED_SQUARE_OFF_TIME}:00").time()
+TARGET_PCT = STOP_LOSS_PCT * RISK_REWARD_RATIO
 
 ALIGNED_FILE = DATA_DIR / "NIFTY_ALIGNED_INDICATORS.csv"
 SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
@@ -84,7 +85,7 @@ def load_inputs():
     pe = prepare(pd.read_csv(PE_FILE), "OTM PE HISTORY", keep_multiple_strikes=True)
 
     required = {
-        "ST_BULLISH", "ST_BEARISH", "MACD_BULLISH", "MACD_BEARISH",
+        "ST_BULLISH", "ST_BEARISH",
         f"HMA_{HMA_PERIOD}", "HMA_BULLISH", "HMA_BEARISH", "ADX", "ADX_STRONG",
     }
     missing = required - set(indicators.columns)
@@ -114,30 +115,41 @@ def build_contract_lookup(df):
     }
 
 
-def truthy(value):
-    if pd.isna(value):
-        return False
-    if isinstance(value, str):
-        return value.strip().lower() in {"true", "1", "yes"}
-    return bool(value)
+def get_risk_reward_exit(position, option_candle):
+    """Return an intrabar premium stop/target fill using the option candle OHLC.
 
+    If both stop and target appear inside the same 5-minute candle, assume the
+    stop was hit first. This is deliberately conservative because OHLC data
+    does not reveal the order in which the high and low occurred.
+    """
+    entry = float(position["entry_price"])
+    stop_price = entry * (1.0 - STOP_LOSS_PCT)
+    target_price = entry * (1.0 + TARGET_PCT)
+    candle_open = float(option_candle["open"])
+    candle_low = float(option_candle["low"])
+    candle_high = float(option_candle["high"])
 
-def get_indicator_exit_reason(position, indicator_row):
-    """MACD is the only indicator-based exit for both option directions."""
-    if not EXIT_ON_MACD_REVERSAL:
-        return None
+    # Handle gaps at the bar open before testing the intrabar range.
+    if candle_open <= stop_price:
+        return candle_open, "STOP LOSS (GAP)"
+    if candle_open >= target_price:
+        return candle_open, "TARGET (GAP)"
 
-    if position["option"] == "CE" and truthy(indicator_row["MACD_BEARISH"]):
-        return "MACD REVERSAL"
-    if position["option"] == "PE" and truthy(indicator_row["MACD_BULLISH"]):
-        return "MACD REVERSAL"
+    stop_hit = candle_low <= stop_price
+    target_hit = candle_high >= target_price
+
+    if stop_hit and target_hit:
+        return stop_price, "STOP LOSS (BOTH LEVELS HIT; CONSERVATIVE)"
+    if stop_hit:
+        return stop_price, "STOP LOSS"
+    if target_hit:
+        return target_price, "TARGET"
     return None
 
 
 def run_backtest(signals, indicators, ce, pe):
     option_data = {"CE": build_contract_lookup(ce), "PE": build_contract_lookup(pe)}
     signal_lookup = build_timestamp_lookup(signals)
-    indicator_lookup = build_timestamp_lookup(indicators)
 
     timeline = sorted(
         set(signals["timestamp"])
@@ -149,12 +161,11 @@ def run_backtest(signals, indicators, ce, pe):
     capital = INITIAL_CAPITAL
     position = None
     pending_entry = None
-    pending_exit = None
     trades = []
     skipped_signals = 0
 
     def close_position(exit_time, exit_price, exit_reason, exit_signal_time=None):
-        nonlocal capital, position, pending_exit
+        nonlocal capital, position
         gross_pnl = (float(exit_price) - position["entry_price"]) * position["quantity"]
         costs = 2 * BROKERAGE_PER_ORDER + 2 * OTHER_COST_PER_ORDER
         net_pnl = gross_pnl - costs
@@ -172,7 +183,6 @@ def run_backtest(signals, indicators, ce, pe):
         })
         print(f"Closed {position['option']} {position['strike']:g} | {exit_reason} | Net P&L: ₹{net_pnl:.2f}")
         position = None
-        pending_exit = None
 
     for timestamp in timeline:
         session_date = timestamp.date()
@@ -184,7 +194,7 @@ def run_backtest(signals, indicators, ce, pe):
                 position["last_candle_time"],
                 position["last_candle_close"],
                 "END OF SESSION",
-                pending_exit["signal_time"] if pending_exit else None,
+                None,
             )
         if pending_entry is not None and pending_entry["session_date"] != session_date:
             pending_entry = None
@@ -196,22 +206,15 @@ def run_backtest(signals, indicators, ce, pe):
         if position is not None and timestamp.time() >= FORCED_SQUARE_OFF_TIME:
             exit_row = option_data[position["option"]].get((timestamp, position["strike_key"]))
             if exit_row is not None and float(exit_row["open"]) > 0:
-                close_position(timestamp, float(exit_row["open"]), "FORCED SQUARE-OFF", pending_exit["signal_time"] if pending_exit else None)
+                close_position(timestamp, float(exit_row["open"]), "FORCED SQUARE-OFF", None)
             else:
-                close_position(position["last_candle_time"], position["last_candle_close"], "FORCED SQUARE-OFF (LAST AVAILABLE CLOSE)", pending_exit["signal_time"] if pending_exit else None)
+                close_position(position["last_candle_time"], position["last_candle_close"], "FORCED SQUARE-OFF (LAST AVAILABLE CLOSE)", None)
             pending_entry = None
             continue
 
-        # Execute a reversal exit at the next available 5-minute OPEN of the
-        # same absolute strike and same session.
-        if position is not None and pending_exit is not None and timestamp > pending_exit["signal_time"]:
-            exit_row = option_data[position["option"]].get((timestamp, position["strike_key"]))
-            if exit_row is not None:
-                close_position(timestamp, float(exit_row["open"]), pending_exit["reason"], pending_exit["signal_time"])
-
         # Execute a queued entry at the next available candle OPEN for the
         # selected 100-OTM absolute strike from the signal candle.
-        if position is None and pending_exit is None and pending_entry is not None:
+        if position is None and pending_entry is not None:
             if timestamp > pending_entry["signal_time"] and session_date == pending_entry["session_date"]:
                 option_type = pending_entry["option"]
                 strike_key = pending_entry["strike_key"]
@@ -252,32 +255,23 @@ def run_backtest(signals, indicators, ce, pe):
                         skipped_signals += 1
                     pending_entry = None
 
-        # Update the held contract's last known candle and check completed
-        # NIFTY indicator values. An exit is only scheduled once.
+        # Update the held contract and test the premium stop/target against
+        # this same 5-minute option candle's OHLC. A filled level closes the
+        # position immediately at the threshold (or at the open on a gap).
         if position is not None and timestamp >= position["entry_time"]:
             held_candle = option_data[position["option"]].get((timestamp, position["strike_key"]))
             if held_candle is not None:
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
+                exit_result = get_risk_reward_exit(position, held_candle)
+                if exit_result is not None:
+                    exit_price, exit_reason = exit_result
+                    close_position(timestamp, exit_price, exit_reason, timestamp)
 
-            # MACD is the only indicator-based exit.
-            # Check the completed NIFTY candle and execute at the next available
-            # 5-minute OPEN of the same absolute option contract.
-            if pending_exit is None:
-                indicator_row = indicator_lookup.get(timestamp)
-                if indicator_row is not None:
-                    reason = get_indicator_exit_reason(position, indicator_row)
-                    if reason:
-                        pending_exit = {"signal_time": timestamp, "reason": reason}
-                        print(
-                            f"MACD exit triggered for {position['option']} "
-                            f"{position['strike']:g} at {timestamp}; "
-                            "next same-contract option candle OPEN."
-                        )
-
-        # Queue fresh signal only when completely flat.
+        # Queue a new signal as soon as the completed NIFTY candle produces it.
+        # Execution remains at the next available option candle OPEN.
         current_signal = signal_lookup.get(timestamp)
-        if (current_signal is not None and position is None and pending_entry is None and pending_exit is None
+        if (current_signal is not None and position is None and pending_entry is None
                 and timestamp.time() < LAST_ENTRY_TIME):
             signal_type = str(current_signal["SIGNAL"])
             option_type = "CE" if signal_type == "BUY_SIGNAL" else "PE"
@@ -292,12 +286,12 @@ def run_backtest(signals, indicators, ce, pe):
 
     # Close any remaining position at its last available same-contract close.
     if position is not None:
-        reason = "DATA END"
-        exit_signal_time = None
-        if pending_exit is not None:
-            reason = pending_exit["reason"] + " (NO NEXT CANDLE; DATA END CLOSE)"
-            exit_signal_time = pending_exit["signal_time"]
-        close_position(position["last_candle_time"], position["last_candle_close"], reason, exit_signal_time)
+        close_position(
+            position["last_candle_time"],
+            position["last_candle_close"],
+            "DATA END",
+            None,
+        )
 
     return pd.DataFrame(trades), skipped_signals
 
@@ -351,9 +345,9 @@ def main():
     print("NIFTY 5-MINUTE 100-OTM BACKTEST")
     print("====================================")
     print(f"Entry: SuperTrend + EMA 7/21 + HMA {HMA_PERIOD} + MACD + RSI + ADX > {ADX_MINIMUM:g}")
-    print(f"Only indicator exit: MACD reversal | Enabled: {EXIT_ON_MACD_REVERSAL}")
-    print(f"Exit execution: {EXIT_EXECUTION}")
-    print("No fixed premium stop-loss or risk/reward target.")
+    print(f"Premium stop-loss: {STOP_LOSS_PCT:.0%} | Premium target: {TARGET_PCT:.0%}")
+    print(f"Risk-to-reward: 1:{RISK_REWARD_RATIO:g} | Checked against option candle HIGH/LOW")
+    print("No MACD-reversal exit; forced intraday square-off remains enabled.")
     print("Forced intraday square-off remains enabled.")
     print("Same absolute strike is tracked during each intraday trade.")
     print("Capital per trade:", CAPITAL_PER_TRADE)
