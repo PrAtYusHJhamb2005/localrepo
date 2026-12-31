@@ -37,7 +37,7 @@ All conditions must be true on a completed 5-minute NIFTY candle:
 5. RSI 14 < 50.
 6. ADX > 20.
 
-A signal is generated only when the full alignment changes from false to true. Backtest entry is at the next available 5-minute OPEN of the selected option contract.
+A signal is generated only when the full alignment changes from false to true. When a completed NIFTY candle first shows the full entry alignment, the strategy generates a signal and enters at the next available 5-minute OPEN of the selected option contract.
 
 ## Option strike selection
 - CE: choose the closest available listed strike at or above NIFTY spot + 100 points.
@@ -45,11 +45,15 @@ A signal is generated only when the full alignment changes from false to true. B
 - The backtest tracks the same absolute strike during the entire trade.
 
 ## Exit management
-**MACD reversal is the only indicator-based exit.** There is no fixed premium stop-loss or fixed premium target.
-- CE exit: the completed NIFTY 5-minute candle shows MACD line below its signal line.
-- PE exit: the completed NIFTY 5-minute candle shows MACD line above its signal line.
-- MACD reversal is detected on the completed spot candle and backtested at the next available 5-minute OPEN of the same absolute option contract.
+**Premium-based risk/reward: 1:5.**
+- Stop-loss: 10% below the option entry premium.
+- Target: 50% above the option entry premium.
+- Both levels are checked against the selected absolute option contract's 5-minute candle HIGH/LOW.
+- If the candle opens beyond a level, the backtest fills at that candle OPEN to account for the gap.
+- If both stop and target fall inside the same 5-minute candle, the backtest assumes the stop was hit first. This is conservative because OHLC data cannot reveal intrabar price order.
+- MACD reversal is not an exit condition; MACD remains part of the entry alignment only.
 - Intraday square-off: force close at/after 15:20 IST; positions are not carried overnight.
+
 
 ## Historical data download — one year
 The maintained downloader is `dhan_december_daily_download.py` (the filename is retained for compatibility; it now defaults to a rolling 365-calendar-day window ending today, excluding today's incomplete session).
@@ -87,7 +91,7 @@ Historical intraday and expired-options access requires the appropriate Dhan Dat
 ## Workflow
 1. Run `python dhan_december_daily_download.py` to create one year of spot and weekly-option candles.
 2. Run `python strategy_engine.py` to calculate indicators and generate ADX-filtered signals.
-3. Run `python backtest_engine.py` to simulate entries and MACD exits.
+3. Run `python backtest_engine.py` to simulate signal entries with a 10% premium stop-loss and 50% premium target (1:5 risk/reward).
 
 This is a historical research/backtest implementation. The scripts do not place live orders or provide live position management. Results depend on data quality, contract availability, execution assumptions, and complete transaction-cost modelling.
 
