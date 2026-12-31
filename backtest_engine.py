@@ -41,6 +41,14 @@ SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
 CE_FILE = DATA_DIR / "NIFTY_OTM_CE_5MIN.csv"
 PE_FILE = DATA_DIR / "NIFTY_OTM_PE_5MIN.csv"
 OUTPUT_FILE = DATA_DIR / "NIFTY_BACKTEST_TRADES.csv"
+SUMMARY_FILE = DATA_DIR / "NIFTY_BACKTEST_SUMMARY.txt"
+
+TRADE_COLUMNS = [
+    "signal_time", "signal_type", "option", "strike", "entry_time",
+    "entry_price", "highest_premium", "trailing_active", "trailing_stop",
+    "quantity", "lots", "investment", "exit_time", "exit_price",
+    "exit_reason", "gross_pnl", "costs", "net_pnl", "capital_after_trade",
+]
 
 
 def prepare(df, name, keep_multiple_strikes=False):
@@ -340,47 +348,129 @@ def run_backtest(signals, indicators, ce, pe):
 
 
 def report(results, skipped_signals):
-    print("\n====================================")
-    print("BACKTEST PERFORMANCE")
-    print("====================================")
+    """Print a complete report and save CSV + readable TXT outputs, even with no trades."""
+    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    # Always create the CSV, including the zero-trade case, so the output path
+    # exists after every successful backtest run.
     if results.empty:
-        print("No completed trades.")
-        print("Skipped entries:", skipped_signals)
+        empty_results = pd.DataFrame(columns=TRADE_COLUMNS)
+        empty_results.to_csv(OUTPUT_FILE, index=False)
+
+        lines = [
+            "",
+            "=" * 72,
+            "NIFTY OPTIONS BACKTEST — FINAL RESULTS",
+            "=" * 72,
+            "Completed trades : 0",
+            f"Skipped entries  : {skipped_signals}",
+            "Net P&L           : ₹0.00",
+            "",
+            "No completed trades were generated.",
+            "Check the valid entry signal count, option candle coverage,",
+            "selected strikes, capital-per-trade limit and lot size.",
+            "",
+            f"Trade CSV         : {OUTPUT_FILE.resolve()}",
+            f"Summary report    : {SUMMARY_FILE.resolve()}",
+        ]
+        report_text = "\n".join(lines)
+        print(report_text, flush=True)
+        SUMMARY_FILE.write_text(report_text + "\n", encoding="utf-8")
         return
 
     total_trades = len(results)
     winners = results[results["net_pnl"] > 0]
     losers = results[results["net_pnl"] < 0]
-    win_rate = len(winners) / total_trades * 100
-    gross_profit = winners["net_pnl"].sum()
-    gross_loss = abs(losers["net_pnl"].sum())
+    breakeven = results[results["net_pnl"] == 0]
+
+    net_pnl = float(results["net_pnl"].sum())
+    gross_profit = float(winners["net_pnl"].sum())
+    gross_loss = abs(float(losers["net_pnl"].sum()))
     profit_factor = gross_profit / gross_loss if gross_loss > 0 else np.inf
-    final_capital = INITIAL_CAPITAL + results["net_pnl"].sum()
-    equity = pd.Series([INITIAL_CAPITAL] + results["capital_after_trade"].tolist())
-    drawdown = (equity / equity.cummax() - 1) * 100
+    final_capital = INITIAL_CAPITAL + net_pnl
+    win_rate = len(winners) / total_trades * 100.0
+    expectancy = float(results["net_pnl"].mean())
 
-    print(f"Initial capital    : ₹{INITIAL_CAPITAL:,.2f}")
-    print(f"Final capital      : ₹{final_capital:,.2f}")
-    print(f"Net P&L            : ₹{results['net_pnl'].sum():,.2f}")
-    print(f"Total trades       : {total_trades}")
-    print(f"Winning trades     : {len(winners)}")
-    print(f"Losing trades      : {len(losers)}")
-    print(f"Win rate           : {win_rate:.2f}%")
-    print(f"Profit factor      : {profit_factor:.2f}")
-    print(f"Maximum drawdown   : {drawdown.min():.2f}%")
-    print(f"Skipped entries    : {skipped_signals}")
-    print("\nEXIT REASONS")
-    print(results["exit_reason"].value_counts())
+    equity = pd.Series(
+        [INITIAL_CAPITAL] + results["capital_after_trade"].astype(float).tolist(),
+        dtype=float,
+    )
+    drawdown = (equity / equity.cummax() - 1.0) * 100.0
+    max_drawdown = float(drawdown.min())
 
-    columns = [
-        "signal_time", "option", "strike", "entry_time", "entry_price",
-        "quantity", "exit_signal_time", "exit_time", "exit_price",
-        "exit_reason", "gross_pnl", "costs", "net_pnl",
-    ]
-    print("\nTRADE DETAILS")
-    print(results[columns].to_string(index=False))
+    avg_winner = float(winners["net_pnl"].mean()) if not winners.empty else 0.0
+    avg_loser = float(losers["net_pnl"].mean()) if not losers.empty else 0.0
+
+    # Save the complete raw trade records first.
     results.to_csv(OUTPUT_FILE, index=False)
-    print(f"\nSaved: {OUTPUT_FILE}")
+
+    # Build a compact trade-by-trade table designed to fit a terminal window.
+    trades_view = pd.DataFrame({
+        "Trade": range(1, total_trades + 1),
+        "Entry time": pd.to_datetime(results["entry_time"]).astype(str),
+        "Side": results["option"].astype(str),
+        "Strike": results["strike"],
+        "Entry ₹": results["entry_price"],
+        "Peak ₹": results.get("highest_premium", pd.Series(np.nan, index=results.index)),
+        "Trail on": results.get("trailing_active", pd.Series(False, index=results.index)),
+        "Trail SL ₹": results.get("trailing_stop", pd.Series(np.nan, index=results.index)),
+        "Exit time": pd.to_datetime(results["exit_time"]).astype(str),
+        "Exit ₹": results["exit_price"],
+        "Exit reason": results["exit_reason"].astype(str),
+        "Net P&L ₹": results["net_pnl"],
+        "Return %": (
+            results["net_pnl"] / results["investment"].replace(0, np.nan) * 100.0
+        ),
+    })
+
+    # Round numeric display columns without changing the raw CSV values.
+    for column in ["Entry ₹", "Peak ₹", "Trail SL ₹", "Exit ₹", "Net P&L ₹"]:
+        trades_view[column] = pd.to_numeric(trades_view[column], errors="coerce").round(2)
+    trades_view["Return %"] = pd.to_numeric(trades_view["Return %"], errors="coerce").round(2)
+    trades_view["Strike"] = pd.to_numeric(trades_view["Strike"], errors="coerce").round(2)
+
+    exit_counts = results["exit_reason"].value_counts()
+    lines = [
+        "",
+        "=" * 72,
+        "NIFTY OPTIONS BACKTEST — FINAL RESULTS",
+        "=" * 72,
+        f"Initial capital      : ₹{INITIAL_CAPITAL:,.2f}",
+        f"Final capital        : ₹{final_capital:,.2f}",
+        f"Net P&L              : ₹{net_pnl:,.2f}",
+        f"Total trades         : {total_trades}",
+        f"Winning trades       : {len(winners)}",
+        f"Losing trades        : {len(losers)}",
+        f"Breakeven trades     : {len(breakeven)}",
+        f"Win rate             : {win_rate:.2f}%",
+        f"Profit factor        : {profit_factor:.2f}",
+        f"Expectancy / trade   : ₹{expectancy:,.2f}",
+        f"Average winning trade: ₹{avg_winner:,.2f}",
+        f"Average losing trade : ₹{avg_loser:,.2f}",
+        f"Maximum drawdown     : {max_drawdown:.2f}%",
+        f"Skipped entries      : {skipped_signals}",
+        "",
+        "EXIT REASONS",
+        "-" * 72,
+    ]
+    for reason, count in exit_counts.items():
+        lines.append(f"{str(reason):55s} {int(count):>6d}")
+
+    lines.extend([
+        "",
+        "TRADE-BY-TRADE RESULTS",
+        "-" * 72,
+        trades_view.to_string(index=False, max_rows=None),
+        "",
+        f"Trade CSV         : {OUTPUT_FILE.resolve()}",
+        f"Summary report    : {SUMMARY_FILE.resolve()}",
+    ])
+
+    report_text = "\n".join(lines)
+    print(report_text, flush=True)
+    SUMMARY_FILE.write_text(report_text + "\n", encoding="utf-8")
+
+    print("\nBoth result files have been saved.", flush=True)
 
 
 def main():
@@ -400,7 +490,9 @@ def main():
     print("\nValid ADX-filtered entry signals:", len(signals))
     results, skipped = run_backtest(signals, indicators, ce, pe)
     report(results, skipped)
-    print("\nBACKTEST COMPLETE — no orders were placed.")
+    print("\nBACKTEST COMPLETE — no orders were placed.", flush=True)
+    print(f"Open the trade-by-trade CSV: {OUTPUT_FILE.resolve()}", flush=True)
+    print(f"Open the readable summary:   {SUMMARY_FILE.resolve()}", flush=True)
 
 
 if __name__ == "__main__":
