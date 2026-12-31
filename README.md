@@ -62,7 +62,9 @@ A signal is generated only when the full alignment changes from false to true. W
 ## Historical data download — one year
 The maintained downloader is `dhan_december_daily_download.py` (the filename is retained for compatibility; it now defaults to a rolling 365-calendar-day window ending today, excluding today's incomplete session).
 - NIFTY spot: Dhan 1-minute intraday data is fetched in 60-calendar-day chunks, then resampled to 5 minutes.
-- Weekly options: rolling 1-minute data is requested one trading day at a time for CE ATM+2/+3 and PE ATM-2/-3, then aggregated into 5-minute candles by actual absolute strike.
+- Weekly options: rolling 1-minute data is requested one trading day at a time for CALL and PUT offsets ATM-10 through ATM+10, then aggregated into 5-minute candles by actual absolute strike.
+- The wider offset range helps retain a fixed absolute option contract as NIFTY moves; narrow ATM+2/+3 and ATM-2/-3 data can omit that contract later in the trade.
+- This requires 42 rolling-options requests per NIFTY trading day (21 offsets × 2 option types), compared with 4 in the earlier narrow downloader. Existing checkpoints are reused, while new offsets are fetched on the next run.
 - Completed spot chunks and option request results are cached under `historical_data/spot_parts/` and `historical_data/rolling_options_parts/`. Re-running the same date range resumes from completed checkpoints.
 - Spot and option outputs retain the filenames consumed by the strategy: `NIFTY_SPOT_5MIN.csv`, `NIFTY_OTM_CE_5MIN.csv`, and `NIFTY_OTM_PE_5MIN.csv`.
 - The downloader also saves `NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv`; the backtest requires this file for 1-minute option exit simulation.
