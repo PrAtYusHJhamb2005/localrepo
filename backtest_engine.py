@@ -348,7 +348,6 @@ def main():
     print(f"Premium stop-loss: {STOP_LOSS_PCT:.0%} | Premium target: {TARGET_PCT:.0%}")
     print(f"Risk-to-reward: 1:{RISK_REWARD_RATIO:g} | Checked against option candle HIGH/LOW")
     print("No MACD-reversal exit; forced intraday square-off remains enabled.")
-    print("Forced intraday square-off remains enabled.")
     print("Same absolute strike is tracked during each intraday trade.")
     print("Capital per trade:", CAPITAL_PER_TRADE)
     print(f"NIFTY lot size: {NIFTY_LOT_SIZE} | New entries before: {LAST_ENTRY_TIME} | Forced square-off: {FORCED_SQUARE_OFF_TIME}")
