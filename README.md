@@ -50,7 +50,7 @@ A signal is generated only when the full alignment changes from false to true. W
 - Fixed target: 30% above the option entry premium (3R).
 - Trailing activation: when the option premium reaches +10% from entry (+1R).
 - Trailing distance: 10% below the highest option premium reached since entry.
-- Break-even floor: after activation, the trailing stop cannot fall below the entry premium (before brokerage, taxes and slippage).
+- Break-even stop-level floor: after activation, the stop level cannot be set below entry premium. A gap through the level or execution slippage can still produce a fill below entry.
 - The trailing level is updated only after a completed 5-minute candle and applies from the next candle. This avoids using the current candle's high to move the stop and then assuming its low happened afterward.
 - Stop and target are checked against the selected absolute option contract's 5-minute OHLC. Gaps through a stop are filled at the candle open. If both stop and target fall within one candle, the backtest assumes the stop was hit first.
 - MACD reversal is not an exit condition; MACD remains part of the entry alignment only.
