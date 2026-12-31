@@ -45,12 +45,14 @@ A signal is generated only when the full alignment changes from false to true. W
 - The backtest tracks the same absolute strike during the entire trade.
 
 ## Exit management
-**Premium-based risk/reward: 1:5.**
-- Stop-loss: 10% below the option entry premium.
-- Target: 50% above the option entry premium.
-- Both levels are checked against the selected absolute option contract's 5-minute candle HIGH/LOW.
-- If the candle opens beyond a level, the backtest fills at that candle OPEN to account for the gap.
-- If both stop and target fall inside the same 5-minute candle, the backtest assumes the stop was hit first. This is conservative because OHLC data cannot reveal intrabar price order.
+**Premium-based risk/reward: 1:3, with a profit-protecting trailing stop.**
+- Initial stop-loss: 10% below the option entry premium (1R).
+- Fixed target: 30% above the option entry premium (3R).
+- Trailing activation: when the option premium reaches +10% from entry (+1R).
+- Trailing distance: 10% below the highest option premium reached since entry.
+- Break-even floor: after activation, the trailing stop cannot fall below the entry premium (before brokerage, taxes and slippage).
+- The trailing level is updated only after a completed 5-minute candle and applies from the next candle. This avoids using the current candle's high to move the stop and then assuming its low happened afterward.
+- Stop and target are checked against the selected absolute option contract's 5-minute OHLC. Gaps through a stop are filled at the candle open. If both stop and target fall within one candle, the backtest assumes the stop was hit first.
 - MACD reversal is not an exit condition; MACD remains part of the entry alignment only.
 - Intraday square-off: force close at/after 15:20 IST; positions are not carried overnight.
 
@@ -91,7 +93,7 @@ Historical intraday and expired-options access requires the appropriate Dhan Dat
 ## Workflow
 1. Run `python dhan_december_daily_download.py` to create one year of spot and weekly-option candles.
 2. Run `python strategy_engine.py` to calculate indicators and generate ADX-filtered signals.
-3. Run `python backtest_engine.py` to simulate signal entries with a 10% premium stop-loss and 50% premium target (1:5 risk/reward).
+3. Run `python backtest_engine.py` to simulate signal entries with a 10% initial premium stop, 30% target (1:3), and 10% trailing stop activated at +1R.
 
 This is a historical research/backtest implementation. The scripts do not place live orders or provide live position management. Results depend on data quality, contract availability, execution assumptions, and complete transaction-cost modelling.
 
