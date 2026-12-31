@@ -1,8 +1,9 @@
 """Shared settings for the NIFTY 5-minute, 100-OTM options strategy.
 
 Entry uses SuperTrend, EMA, HMA 55, MACD, RSI and ADX > 20 alignment.
-Exits use a premium-based 1:5 risk-to-reward model: a 10% stop-loss and
-a 50% target, checked against the selected option candle's high/low.
+Exits use a premium-based 1:3 risk-to-reward model: a 10% initial stop-loss
+and a 30% target. A 10% trailing stop activates after +1R and follows the
+highest option premium, never falling below the entry premium.
 Intraday positions are also force-closed at the configured square-off time.
 
 The historical contract resolver uses rolling expired-option data for backtests;
@@ -20,10 +21,13 @@ NIFTY_STRIKE_STEP = 50  # NIFTY strike interval; 100 points = 2 strikes
 # ADX measures strength, not direction; SuperTrend/EMA/MACD provide direction.
 ADX_MINIMUM = 20.0
 
-# Premium-based risk management. Risk 10% of entry premium to target 50%.
-# This is a 1:5 risk-to-reward ratio before brokerage, taxes and slippage.
+# Premium-based risk management. Initial risk is 10%; the fixed target is 3R.
+# A 10% peak-to-trough premium trail activates after the trade reaches +1R.
+# Once active, the trailing stop is floored at entry premium (break-even before costs).
 STOP_LOSS_PCT = 0.10
-RISK_REWARD_RATIO = 5.0
+RISK_REWARD_RATIO = 3.0
+TRAILING_STOP_PCT = 0.10
+TRAILING_ACTIVATION_R = 1.0
 
 # Backtest assumptions for December 2026. NIFTY market lot was 65 for
 # Dec-2026 contracts; verify against the dated NSE contract master if changing dates.
