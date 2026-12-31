@@ -160,8 +160,8 @@ def update_trailing_stop(position, option_candle):
     """Update the peak premium and trail after a completed 5-minute candle.
 
     The trail arms at +1R. It follows 10% below the highest premium since entry,
-    with a floor at entry premium so a triggered trail cannot turn into a gross
-    loss. The new level becomes active from the next 5-minute candle.
+    with a stop-level floor at entry premium. A gap through that level can still
+    execute below entry. The new level becomes active from the next 5-minute candle.
     """
     entry = float(position["entry_price"])
     candle_high = float(option_candle["high"])
@@ -301,7 +301,7 @@ def run_backtest(signals, indicators, ce, pe):
                 exit_result = get_risk_reward_exit(position, held_candle)
                 if exit_result is not None:
                     exit_price, exit_reason = exit_result
-                    close_position(timestamp, exit_price, exit_reason, timestamp)
+                    close_position(timestamp, exit_price, exit_reason, None)
                 else:
                     newly_active = update_trailing_stop(position, held_candle)
                     if newly_active:
