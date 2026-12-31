@@ -4,7 +4,9 @@ Python research and backtesting project for directional NIFTY weekly-options buy
 
 ## Timeframe and instruments
 - Signal timeframe: 5-minute NIFTY 50 spot candles.
-- Option execution/management timeframe: 5-minute candles of the selected absolute CE or PE strike.
+- Entry signal timeframe: 5-minute NIFTY spot candles.
+- Option entry timeframe: next 5-minute option candle OPEN after the signal candle completes.
+- Stop-loss, target and trailing-stop monitoring: 1-minute candles of the same absolute CE or PE strike.
 - The downloader fetches 1-minute history and aggregates it to 5-minute bars; option candles are aggregated separately by absolute strike.
 - Buy weekly CE on a bullish signal or weekly PE on a bearish signal, selecting a listed strike at least 100 NIFTY points OTM.
 
@@ -51,8 +53,8 @@ A signal is generated only when the full alignment changes from false to true. W
 - Trailing activation: when the option premium reaches +10% from entry (+1R).
 - Trailing distance: 10% below the highest option premium reached since entry.
 - Break-even stop-level floor: after activation, the stop level cannot be set below entry premium. A gap through the level or execution slippage can still produce a fill below entry.
-- The trailing level is updated only after a completed 5-minute candle and applies from the next candle. This avoids using the current candle's high to move the stop and then assuming its low happened afterward.
-- Stop and target are checked against the selected absolute option contract's 5-minute OHLC. Gaps through a stop are filled at the candle open. If both stop and target fall within one candle, the backtest assumes the stop was hit first.
+- The trailing level is updated only after a completed 1-minute candle and applies from the next minute. This avoids using the current candle's high to move the stop and then assuming its low happened afterward.
+- Stop and target are checked against the selected absolute option contract's 1-minute OHLC. Gaps through a stop are filled at the candle open. If both stop and target fall within one one-minute candle, the backtest assumes the stop was hit first.
 - MACD reversal is not an exit condition; MACD remains part of the entry alignment only.
 - Intraday square-off: force close at/after 15:20 IST; positions are not carried overnight.
 
@@ -63,6 +65,7 @@ The maintained downloader is `dhan_december_daily_download.py` (the filename is 
 - Weekly options: rolling 1-minute data is requested one trading day at a time for CE ATM+2/+3 and PE ATM-2/-3, then aggregated into 5-minute candles by actual absolute strike.
 - Completed spot chunks and option request results are cached under `historical_data/spot_parts/` and `historical_data/rolling_options_parts/`. Re-running the same date range resumes from completed checkpoints.
 - Spot and option outputs retain the filenames consumed by the strategy: `NIFTY_SPOT_5MIN.csv`, `NIFTY_OTM_CE_5MIN.csv`, and `NIFTY_OTM_PE_5MIN.csv`.
+- The downloader also saves `NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv`; the backtest requires this file for 1-minute option exit simulation.
 
 Run the combined downloader:
 
@@ -93,7 +96,7 @@ Historical intraday and expired-options access requires the appropriate Dhan Dat
 ## Workflow
 1. Run `python dhan_december_daily_download.py` to create one year of spot and weekly-option candles.
 2. Run `python strategy_engine.py` to calculate indicators and generate ADX-filtered signals.
-3. Run `python backtest_engine.py` to simulate signal entries with a 10% initial premium stop, 30% target (1:3), and 10% trailing stop activated at +1R.
+3. Run `python backtest_engine.py` to simulate 5-minute signal entries and 1-minute option execution/exit management with a 10% initial premium stop, 30% target (1:3), and 10% trailing stop activated at +1R.
 
 This is a historical research/backtest implementation. The scripts do not place live orders or provide live position management. Results depend on data quality, contract availability, execution assumptions, and complete transaction-cost modelling.
 
