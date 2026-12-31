@@ -338,7 +338,7 @@ def run_backtest(signals, indicators, ce, pe):
 
 def report(results, skipped_signals):
     """Print the complete backtest report in the terminal only."""
-    print("\\n" + "=" * 90, flush=True)
+    print("\n" + "=" * 90, flush=True)
     print("NIFTY OPTIONS BACKTEST — FINAL RESULTS", flush=True)
     print("=" * 90, flush=True)
 
@@ -346,14 +346,19 @@ def report(results, skipped_signals):
         print("Completed trades     : 0", flush=True)
         print(f"Skipped entries      : {skipped_signals}", flush=True)
         print("Net P&L              : ₹0.00", flush=True)
-        print("\\nNo completed trades were generated.", flush=True)
-        print("Check signals, option candle coverage, selected strikes, capital allocation and lot size.", flush=True)
+        print("\nNo completed trades were generated.", flush=True)
+        print(
+            "Check valid entry signals, option candle coverage, selected strikes, "
+            "capital allocation and lot size.",
+            flush=True,
+        )
         return
 
     total_trades = len(results)
     winners = results[results["net_pnl"] > 0]
     losers = results[results["net_pnl"] < 0]
     breakeven = results[results["net_pnl"] == 0]
+
     net_pnl = float(results["net_pnl"].sum())
     gross_profit = float(winners["net_pnl"].sum())
     gross_loss = abs(float(losers["net_pnl"].sum()))
@@ -362,9 +367,13 @@ def report(results, skipped_signals):
     win_rate = len(winners) / total_trades * 100.0
     expectancy = float(results["net_pnl"].mean())
 
-    equity = pd.Series([INITIAL_CAPITAL] + results["capital_after_trade"].astype(float).tolist(), dtype=float)
+    equity = pd.Series(
+        [INITIAL_CAPITAL] + results["capital_after_trade"].astype(float).tolist(),
+        dtype=float,
+    )
     drawdown = (equity / equity.cummax() - 1.0) * 100.0
     max_drawdown = float(drawdown.min())
+
     avg_winner = float(winners["net_pnl"].mean()) if not winners.empty else 0.0
     avg_loser = float(losers["net_pnl"].mean()) if not losers.empty else 0.0
 
@@ -383,7 +392,7 @@ def report(results, skipped_signals):
     print(f"Maximum drawdown     : {max_drawdown:.2f}%", flush=True)
     print(f"Skipped entries      : {skipped_signals}", flush=True)
 
-    print("\\nEXIT REASONS", flush=True)
+    print("\nEXIT REASONS", flush=True)
     print("-" * 90, flush=True)
     for reason, count in results["exit_reason"].value_counts().items():
         print(f"{str(reason):65s} {int(count):>6d}", flush=True)
@@ -409,10 +418,10 @@ def report(results, skipped_signals):
     trades_view["Return %"] = pd.to_numeric(trades_view["Return %"], errors="coerce").round(2)
     trades_view["Strike"] = pd.to_numeric(trades_view["Strike"], errors="coerce").round(2)
 
-    print("\\nTRADE-BY-TRADE RESULTS", flush=True)
+    print("\nTRADE-BY-TRADE RESULTS", flush=True)
     print("-" * 90, flush=True)
     print(trades_view.to_string(index=False, max_rows=None), flush=True)
-    print("\\nEND OF BACKTEST REPORT", flush=True)
+    print("\nEND OF BACKTEST REPORT", flush=True)
 
 
 def main():
@@ -432,4 +441,8 @@ def main():
     print("\nValid ADX-filtered entry signals:", len(signals))
     results, skipped = run_backtest(signals, indicators, ce, pe)
     report(results, skipped)
-    print("
+    print("\nBACKTEST COMPLETE — no orders were placed.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
