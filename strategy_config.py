@@ -23,7 +23,7 @@ ADX_MINIMUM = 20.0
 
 # Premium-based risk management. Initial risk is 10%; the fixed target is 3R.
 # A 10% peak-to-trough premium trail activates after the trade reaches +1R.
-# Once active, the trailing stop is floored at entry premium (break-even before costs).
+# Once active, the trailing stop level is floored at entry premium; gaps/slippage can still worsen fills.
 STOP_LOSS_PCT = 0.10
 RISK_REWARD_RATIO = 3.0
 TRAILING_STOP_PCT = 0.10
