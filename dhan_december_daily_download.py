@@ -3,15 +3,17 @@
 
 IMPORTANT DATA METHOD
 ---------------------
-Dhan's rolling-options endpoint is ATM-relative. Pulling 5-minute rolling data
-can mix different absolute strikes inside one 5-minute candle when spot crosses
-an ATM boundary. This downloader therefore:
+Dhan's rolling-options endpoint is ATM-relative. A position is held in one
+absolute option strike, so requesting only two offsets can make that contract
+disappear from the data when NIFTY moves. This downloader therefore:
   1) pulls 1-minute NIFTY spot data in 60-calendar-day chunks,
-  2) uses actual NIFTY trading dates to request CE ATM+2/+3 and PE ATM-2/-3
-     1-minute rolling option bars one calendar day per API request,
+  2) requests CALL and PUT rolling-option bars for every offset ATM-10 through
+     ATM+10, one trading day per API request,
   3) keeps the actual absolute strike returned on each 1-minute row, and
   4) aggregates each absolute option strike into 5-minute candles separately.
-Completed chunks are cached so an interrupted annual download can resume.
+The wider offset set improves fixed-contract coverage. Data may still be
+incomplete outside the supported offset range or where the API omits a candle.
+Completed requests are cached so an interrupted annual download can resume.
 
 It writes the filenames expected by strategy_engine.py and backtest_engine.py.
 No orders are placed.
@@ -50,9 +52,13 @@ EXPIRY_CODE = 1                # Dhan expired-options API: near/rolling weekly e
 INTRADAY_URL = "https://api.dhan.co/v2/charts/intraday"
 ROLLING_OPTION_URL = "https://api.dhan.co/v2/charts/rollingoption"
 REQUIRED_OPTION_FIELDS = ["open", "high", "low", "close", "volume", "strike", "spot"]
-# Only the two offsets needed on each side are requested. At a 50-point strike
-# interval, ATM+2/+3 covers qualifying CE strikes; ATM-2/-3 covers qualifying PE strikes.
-OPTION_OFFSETS_BY_TYPE = {"CALL": (2, 3), "PUT": (-2, -3)}
+# Keep a wide enough relative-strike band to continue monitoring a fixed
+# absolute contract as NIFTY moves intraday. Dhan documents ATM±10 for
+# near-expiry index options. 21 offsets × 2 option types = 42 requests/day.
+OPTION_OFFSETS_BY_TYPE = {
+    "CALL": tuple(range(-10, 11)),
+    "PUT": tuple(range(-10, 11)),
+}
 REQUEST_PAUSE_SECONDS = 1.50
 MAX_RETRIES = 4
 
@@ -352,7 +358,7 @@ def fetch_all_option_minutes(
     headers: dict[str, str], start: str, end_exclusive: str,
     trading_dates: list[str] | None = None,
 ) -> pd.DataFrame:
-    """Fetch only the four 100-OTM candidate offsets, one trading day at a time.
+    """Fetch CALL and PUT ATM-10..ATM+10 offsets, one trading day at a time.
 
     Successful day/side/offset responses are checkpointed immediately and reused
     on restart. One-day requests are intentional because this account previously
@@ -562,13 +568,15 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
     one_day_end = min(pd.Timestamp(start) + pd.Timedelta(days=1), pd.Timestamp(end_exclusive)).date().isoformat()
     tests = [
         ("BASELINE: CALL ATM, one calendar day", "CALL", 0),
-        ("CE TARGET: CALL ATM+2, one calendar day", "CALL", 2),
-        ("CE SAFETY: CALL ATM+3, one calendar day", "CALL", 3),
-        ("PE TARGET: PUT ATM-2, one calendar day", "PUT", -2),
-        ("PE SAFETY: PUT ATM-3, one calendar day", "PUT", -3),
+        ("CE ENTRY BAND: CALL ATM+2, one calendar day", "CALL", 2),
+        ("PE ENTRY BAND: PUT ATM-2, one calendar day", "PUT", -2),
+        ("CALL LOWER EDGE: CALL ATM-10, one calendar day", "CALL", -10),
+        ("CALL UPPER EDGE: CALL ATM+10, one calendar day", "CALL", 10),
+        ("PUT LOWER EDGE: PUT ATM-10, one calendar day", "PUT", -10),
+        ("PUT UPPER EDGE: PUT ATM+10, one calendar day", "PUT", 10),
     ]
     print("\nDHAN ROLLING-OPTIONS DIAGNOSTIC")
-    print("Only one-day requests are tested; seven-day requests already failed with DH-905.")
+    print("One-day requests only. The ATM±10 edge probes verify the wider near-expiry index-option range.")
     print("No full download is started.")
     failures: list[str] = []
     for index, (description, side, offset) in enumerate(tests, start=1):
@@ -640,7 +648,8 @@ def main() -> None:
     print("Source: DhanHQ intraday history + rolling expired-options endpoint")
     print("Spot: 1-minute bars requested in 60-day chunks; resampled to 5 minutes.")
     print("Options: 1-minute rolling bars requested one trading day at a time;")
-    print("         CE ATM+2/+3 and PE ATM-2/-3, then aggregated by absolute strike to 5 minutes.")
+    print("         CALL and PUT ATM-10 through ATM+10, aggregated by absolute strike.")
+    print("         Wider history helps track fixed option contracts as NIFTY moves.")
     print("Completed spot chunks and option day/strike-offset requests are cached for safe resume.")
     print("No live orders will be placed.\\n")
 
