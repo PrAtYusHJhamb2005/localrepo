@@ -7,7 +7,7 @@ Python research and backtesting project using DhanHQ 1-minute historical option 
 The downloader defaults to the previous **three calendar months**, end-exclusive (for a run on 1 January 2027 this is 1 October 2026 through 31 December 2026).
 
 - NIFTY spot: 1-minute Dhan bars, also resampled to 5-minute bars for indicators.
-- India VIX: 1-minute bars, also resampled to 5-minute bars. Default security ID is 21; use `DHAN_INDIA_VIX_SECURITY_ID` and `DHAN_INDIA_VIX_EXCHANGE_SEGMENT` to override if required by the account's instrument master.
+- India VIX: 1-minute bars, also resampled to 5-minute bars. The downloader resolves its security ID from Dhan's current instrument master each run. Optional environment overrides are `DHAN_INDIA_VIX_SECURITY_ID` and `DHAN_INDIA_VIX_EXCHANGE_SEGMENT`; use them only after confirming values in the instrument master.
 - Weekly options: 1-minute rolling-option candles, grouped by actual absolute strike. Requests cover CALL and PUT ATM-10 through ATM+10, one trading date per request. This is 42 option requests per trading date and is intentionally wide so the same absolute strike can remain in the downloaded data while NIFTY moves.
 - Successful spot, VIX and option requests are checkpointed locally and reused on restart.
 - Raw market-data files are stored locally in `historical_data/`; do not commit licensed market-data CSVs, credentials or tokens to GitHub.
