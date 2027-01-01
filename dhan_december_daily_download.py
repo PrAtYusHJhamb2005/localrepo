@@ -110,10 +110,14 @@ def resolve_india_vix_security_id() -> str:
     custom = master.get("SEM_CUSTOM_SYMBOL", pd.Series("", index=master.index)).fillna("").astype(str).str.strip().str.upper()
     symbol_name = master.get("SM_SYMBOL_NAME", pd.Series("", index=master.index)).fillna("").astype(str).str.strip().str.upper()
 
+    normalize_symbol = lambda series: series.str.replace(r"[^A-Z0-9]", "", regex=True)
+    trading_norm = normalize_symbol(trading)
+    custom_norm = normalize_symbol(custom)
+    symbol_name_norm = normalize_symbol(symbol_name)
     match_symbol = (
-        trading.isin({"INDIA VIX", "INDIAVIX"})
-        | custom.isin({"INDIA VIX", "INDIAVIX"})
-        | symbol_name.isin({"INDIA VIX", "INDIAVIX"})
+        trading_norm.eq("INDIAVIX")
+        | custom_norm.eq("INDIAVIX")
+        | symbol_name_norm.eq("INDIAVIX")
     )
     candidates = master[
         (master["SEM_EXM_EXCH_ID"].astype(str).str.upper() == "NSE")
@@ -772,6 +776,8 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
         print(f"\n[{index}/{len(tests)}] {description}: {start} to {one_day_end} (end exclusive)", flush=True)
         try:
             rows = fetch_one_rolling_offset(headers, side, offset, start, one_day_end)
+            if rows.empty:
+                raise RuntimeError("Request succeeded but returned zero option candles.")
             print(f"  SUCCESS: {len(rows):,} rows", flush=True)
         except Exception as exc:
             message = str(exc)
