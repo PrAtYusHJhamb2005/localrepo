@@ -13,7 +13,7 @@ disappear from the data when NIFTY moves. This downloader therefore:
   4) aggregates each absolute option strike into 5-minute candles separately.
 The wider offset set improves fixed-contract coverage. Data may still be
 incomplete outside the supported offset range or where the API omits a candle.
-Completed requests are cached so an interrupted annual download can resume.
+Completed requests are cached so an interrupted three-month download can resume.
 
 It writes the filenames expected by strategy_engine.py and backtest_engine.py.
 No orders are placed.
@@ -44,6 +44,7 @@ OPTION_REQUEST_CHUNK_DAYS = 1  # This account previously rejected 7-day rolling-
 NIFTY_SECURITY_ID = 13
 INDIA_VIX_SECURITY_ID = os.getenv("DHAN_INDIA_VIX_SECURITY_ID", "21").strip()
 INDEX_SEGMENT = "IDX_I"
+INDIA_VIX_EXCHANGE_SEGMENT = os.getenv("DHAN_INDIA_VIX_EXCHANGE_SEGMENT", INDEX_SEGMENT).strip()
 OPTION_SEGMENT = "NSE_FNO"
 OPTION_INSTRUMENT = "OPTIDX"
 SPOT_INSTRUMENT = "INDEX"
@@ -259,7 +260,7 @@ def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) ->
         else:
             payload = {
                 "securityId": str(NIFTY_SECURITY_ID),
-                "exchangeSegment": INDEX_SEGMENT,
+                "exchangeSegment": INDIA_VIX_EXCHANGE_SEGMENT,
                 "instrument": SPOT_INSTRUMENT,
                 "interval": RAW_INTERVAL,
                 "oi": False,
@@ -317,7 +318,7 @@ def download_india_vix_5m(headers: dict[str, str], start: str, end_exclusive: st
 
     print(
         f"\\n[VIX] Fetching India VIX 1-minute candles for {len(chunks)} chunks "
-        f"using Dhan security ID {INDIA_VIX_SECURITY_ID}.",
+        f"using Dhan security ID {INDIA_VIX_SECURITY_ID} on {INDIA_VIX_EXCHANGE_SEGMENT}.",
         flush=True,
     )
 
@@ -352,7 +353,7 @@ def download_india_vix_5m(headers: dict[str, str], start: str, end_exclusive: st
             if part.empty:
                 raise RuntimeError(
                     f"India VIX returned no candles for {chunk_start} to {chunk_end}. "
-                    "Check the Dhan index security ID, IDX_I segment and Data API entitlement."
+                    "Check DHAN_INDIA_VIX_SECURITY_ID, DHAN_INDIA_VIX_EXCHANGE_SEGMENT and Data API entitlement."
                 )
             for col in ("open", "high", "low", "close"):
                 part[col] = pd.to_numeric(part[col], errors="coerce")
@@ -670,7 +671,7 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
     try:
         vix_payload = {
             "securityId": str(INDIA_VIX_SECURITY_ID),
-            "exchangeSegment": INDEX_SEGMENT,
+            "exchangeSegment": INDIA_VIX_EXCHANGE_SEGMENT,
             "instrument": SPOT_INSTRUMENT,
             "interval": RAW_INTERVAL,
             "oi": False,
