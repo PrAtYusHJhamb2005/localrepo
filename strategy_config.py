@@ -1,30 +1,25 @@
-"""Shared settings for the NIFTY 5-minute options baseline.
+"""Shared settings for the NIFTY 1-minute options baseline.
 
-Entry signals are evaluated on completed 5-minute NIFTY spot candles.
-Option entry and MACD-reversal exit execution use the selected absolute
-contract's 1-minute candles. There is no fixed premium stop/target or RR ratio.
+All NIFTY technical indicators and option-volume confirmation use completed
+1-minute candles. The held option is managed with a fixed 1:5 premium risk/reward.
 """
 
-STRATEGY_ID = "NIFTY_5M_100OTM_MACD_1M_VOLUME"
+STRATEGY_ID = "NIFTY_1M_100OTM_VOLUME_RR_1_5"
 
-# Original NIFTY 5-minute entry setup.
+# Entry settings: all indicators are calculated on completed 1-minute NIFTY spot bars.
 OTM_POINTS = 100
 HMA_PERIOD = 55
 NIFTY_STRIKE_STEP = 50
 ADX_MINIMUM = 20.0
 
-# Volume confirmation uses the selected 100-OTM option's 5-minute candles.
-# Current bar volume must exceed the average of the previous 20 same-strike
-# candles from the same trading session.
+# Selected 100-OTM option volume must exceed the previous 20 same-strike
+# 1-minute candles in the same trading session. Current candle excluded.
 VOLUME_AVG_PERIOD = 20
 
-# Exit on MACD(12, 26, 9) reversal of the held option's own 1-minute candles.
-EXIT_ON_MACD_REVERSAL = True
-EXIT_ON_SUPERTREND_REVERSAL = False
-OPTION_MACD_FAST = 12
-OPTION_MACD_SLOW = 26
-OPTION_MACD_SIGNAL = 9
-EXIT_EXECUTION = "NEXT_CANDLE_OPEN"
+# Fixed option-premium bracket: 20% risk and 100% reward = 1:5.
+STOP_LOSS_PCT = 0.20
+TAKE_PROFIT_PCT = 1.00
+RISK_REWARD_RATIO = TAKE_PROFIT_PCT / STOP_LOSS_PCT
 
 # Position sizing and intraday execution.
 NIFTY_LOT_SIZE = 65  # Verify against the dated contract master for each test period.
@@ -33,8 +28,7 @@ CAPITAL_PER_TRADE = 10000
 LAST_ENTRY_TIME = "15:00"
 FORCED_SQUARE_OFF_TIME = "15:20"
 
-# Shared NSE option execution-cost assumptions. Keep aligned with the
-# backup/vix-atr strategy branch for direct strategy comparisons.
+# Shared NSE option execution-cost assumptions.
 BROKERAGE_PER_ORDER = 20.0
 SLIPPAGE_PER_SIDE = 0.75
 EXPIRY_DAY_SLIPPAGE_PER_SIDE = 1.50
