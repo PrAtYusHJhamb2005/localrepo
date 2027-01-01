@@ -4,7 +4,12 @@ import numpy as np
 from pathlib import Path
 
 from strategy_config import (
-    OTM_POINTS, HMA_PERIOD, NIFTY_STRIKE_STEP, ADX_MINIMUM,
+    HMA_PERIOD,
+    NIFTY_STRIKE_STEP,
+    ADX_MINIMUM,
+    QUIET_DAY_RANGE_MIN_PCT,
+    VIX_EXPECTED_MOVE_FRACTION,
+    TRADING_DAYS_PER_YEAR,
 )
 
 # =====================================================
@@ -37,6 +42,7 @@ RSI_BEARISH = 50
 SPOT_FILE = DATA_DIR / "NIFTY_SPOT_5MIN.csv"
 CE_FILE = DATA_DIR / "NIFTY_OTM_CE_5MIN.csv"
 PE_FILE = DATA_DIR / "NIFTY_OTM_PE_5MIN.csv"
+VIX_FILE = DATA_DIR / "INDIA_VIX_5MIN.csv"
 
 ALIGNED_FILE = DATA_DIR / "NIFTY_ALIGNED_INDICATORS.csv"
 SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
@@ -460,6 +466,17 @@ def calculate_strategy(spot):
 
     df = spot.copy()
 
+    # Quiet-day filter: wait until the cumulative session high-low range
+    # reaches 0.5% of the session open before allowing a fresh full alignment.
+    session_dates = df["datetime"].dt.date
+    day_open = df.groupby(session_dates)["open"].transform("first")
+    day_high = df.groupby(session_dates)["high"].cummax()
+    day_low = df.groupby(session_dates)["low"].cummin()
+    df["INTRADAY_RANGE_PCT"] = (day_high - day_low) / day_open.replace(0, np.nan)
+    df["VOLATILITY_ACTIVE"] = (
+        df["INTRADAY_RANGE_PCT"] >= QUIET_DAY_RANGE_MIN_PCT
+    )
+
     print("\nCalculating Supertrend 10,2...")
 
     st = calculate_supertrend(df)
@@ -544,6 +561,7 @@ def calculate_strategy(spot):
         & df["MACD_BULLISH"]
         & df["RSI_BULLISH"]
         & df["ADX_STRONG"]
+        & df["VOLATILITY_ACTIVE"]
     )
 
     # -----------------------------------------------
@@ -558,6 +576,7 @@ def calculate_strategy(spot):
         & df["MACD_BEARISH"]
         & df["RSI_BEARISH"]
         & df["ADX_STRONG"]
+        & df["VOLATILITY_ACTIVE"]
     )
 
     # -----------------------------------------------
@@ -607,14 +626,12 @@ def calculate_strategy(spot):
 # 8. ALIGN OPTIONS WITH SPOT
 # =====================================================
 
-def _select_100_otm_rows(options, spot, side):
-    """Choose the nearest listed absolute strike at least 100 points OTM.
+def _select_vix_scaled_rows(options, spot_ref, side):
+    """Choose the nearest listed strike beyond 0.3 × VIX-implied one-day move.
 
-    CE: minimum listed strike >= NIFTY close + OTM_POINTS.
-    PE: maximum listed strike <= NIFTY close - OTM_POINTS.
-
-    Do not assume ATM+2/ATM-2 is always 100 points OTM: depending on where
-    spot lies inside the strike interval, it can select an ITM/too-near strike.
+    India VIX is annualised. Approximate one-trading-day 1-sigma move as
+    spot × VIX% / sqrt(252), then scale the OTM strike distance by 0.3 and
+    round upward to the next NIFTY strike interval.
     """
     df = options.copy()
     required = ["datetime", "close", "strike"]
@@ -624,49 +641,85 @@ def _select_100_otm_rows(options, spot, side):
 
     df["strike"] = pd.to_numeric(df["strike"], errors="coerce")
     df["close"] = pd.to_numeric(df["close"], errors="coerce")
-    spot_ref = spot[["datetime", "close"]].copy().rename(columns={"close": "SPOT_CLOSE"})
-    spot_ref["SPOT_CLOSE"] = pd.to_numeric(spot_ref["SPOT_CLOSE"], errors="coerce")
     df = df.merge(spot_ref, on="datetime", how="inner")
-    df = df.dropna(subset=["strike", "close", "SPOT_CLOSE"])
+    df = df.dropna(subset=["strike", "close", "SPOT_CLOSE", "VIX_CLOSE"])
+    df = df[(df["SPOT_CLOSE"] > 0) & (df["VIX_CLOSE"] > 0)].copy()
+
+    df["EXPECTED_MOVE_1D"] = (
+        df["SPOT_CLOSE"] * (df["VIX_CLOSE"] / 100.0)
+        / np.sqrt(TRADING_DAYS_PER_YEAR)
+    )
+    raw_distance = VIX_EXPECTED_MOVE_FRACTION * df["EXPECTED_MOVE_1D"]
+    df["OTM_DISTANCE_POINTS"] = np.maximum(
+        NIFTY_STRIKE_STEP,
+        np.ceil(raw_distance / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP,
+    )
 
     if side == "CE":
-        df = df[df["strike"] >= df["SPOT_CLOSE"] + OTM_POINTS]
+        df = df[df["strike"] >= df["SPOT_CLOSE"] + df["OTM_DISTANCE_POINTS"]]
         df = df.sort_values(["datetime", "strike"], ascending=[True, True])
     else:
-        df = df[df["strike"] <= df["SPOT_CLOSE"] - OTM_POINTS]
+        df = df[df["strike"] <= df["SPOT_CLOSE"] - df["OTM_DISTANCE_POINTS"]]
         df = df.sort_values(["datetime", "strike"], ascending=[True, False])
 
-    # One selected option per NIFTY candle. The first qualifying strike is the
-    # closest available strike that satisfies the minimum OTM distance.
     df = df.drop_duplicates("datetime", keep="first").copy()
     if df.empty:
         raise ValueError(
-            f"No valid {side} contracts found at least {OTM_POINTS} points OTM. "
-            "Check that the rolling options files contain enough ATM-relative strikes."
+            f"No valid {side} strikes found beyond the India-VIX expected-move distance. "
+            "Check VIX history and ensure the rolling option dataset covers enough offsets."
         )
 
-    cols = ["datetime", "close", "strike"]
-    if "security_id" in df.columns:
-        cols.append("security_id")
-    return df[cols].drop_duplicates("datetime", keep="last")
+    return df[[
+        "datetime", "close", "strike", "VIX_CLOSE",
+        "EXPECTED_MOVE_1D", "OTM_DISTANCE_POINTS"
+    ]].drop_duplicates("datetime", keep="last")
 
 
-def align_options(spot, ce, pe):
-    ce_data = _select_100_otm_rows(ce, spot, "CE").rename(columns={
+def align_options(spot, ce, pe, vix):
+    spot_base = spot.sort_values("datetime").copy()
+    vix_ref = (
+        vix[["datetime", "close"]]
+        .rename(columns={"close": "VIX_CLOSE"})
+        .sort_values("datetime")
+        .drop_duplicates("datetime", keep="last")
+    )
+
+    # Use only the latest VIX candle available at or before the NIFTY signal candle.
+    spot_base = pd.merge_asof(
+        spot_base,
+        vix_ref,
+        on="datetime",
+        direction="backward",
+        tolerance=pd.Timedelta(minutes=5),
+    )
+    spot_base["EXPECTED_MOVE_1D"] = (
+        spot_base["close"] * (spot_base["VIX_CLOSE"] / 100.0)
+        / np.sqrt(TRADING_DAYS_PER_YEAR)
+    )
+    spot_base["OTM_DISTANCE_POINTS"] = np.maximum(
+        NIFTY_STRIKE_STEP,
+        np.ceil(
+            VIX_EXPECTED_MOVE_FRACTION * spot_base["EXPECTED_MOVE_1D"]
+            / NIFTY_STRIKE_STEP
+        ) * NIFTY_STRIKE_STEP,
+    )
+
+    spot_ref = spot_base[[
+        "datetime", "close", "VIX_CLOSE", "EXPECTED_MOVE_1D", "OTM_DISTANCE_POINTS"
+    ]].copy().rename(columns={"close": "SPOT_CLOSE"})
+
+    ce_data = _select_vix_scaled_rows(ce, spot_ref, "CE").rename(columns={
         "close": "CE_CLOSE",
         "strike": "CE_STRIKE",
-        "security_id": "CE_SECURITY_ID",
+        "OTM_DISTANCE_POINTS": "CE_OTM_DISTANCE_POINTS",
     })
-
-    pe_data = _select_100_otm_rows(pe, spot, "PE").rename(columns={
+    pe_data = _select_vix_scaled_rows(pe, spot_ref, "PE").rename(columns={
         "close": "PE_CLOSE",
         "strike": "PE_STRIKE",
-        "security_id": "PE_SECURITY_ID",
+        "OTM_DISTANCE_POINTS": "PE_OTM_DISTANCE_POINTS",
     })
 
-    # Preserve every NIFTY spot candle. A missing option quote should only
-    # suppress an entry on that candle, not erase the indicator history.
-    combined = spot.merge(ce_data, on="datetime", how="left")
+    combined = spot_base.merge(ce_data, on="datetime", how="left")
     combined = combined.merge(pe_data, on="datetime", how="left")
     combined = combined.sort_values("datetime").reset_index(drop=True)
     combined["timestamp"] = (
@@ -681,11 +734,10 @@ def align_options(spot, ce, pe):
         [combined["SIGNAL"] == "BUY_SIGNAL", combined["SIGNAL"] == "SHORT_SIGNAL"],
         [combined["CE_STRIKE"], combined["PE_STRIKE"]], default=np.nan
     )
-    combined["SELECTED_SECURITY_ID"] = np.select(
+    combined["SELECTED_OTM_DISTANCE_POINTS"] = np.select(
         [combined["SIGNAL"] == "BUY_SIGNAL", combined["SIGNAL"] == "SHORT_SIGNAL"],
-        [combined.get("CE_SECURITY_ID", pd.Series(index=combined.index, dtype=object)),
-         combined.get("PE_SECURITY_ID", pd.Series(index=combined.index, dtype=object))],
-        default=""
+        [combined["CE_OTM_DISTANCE_POINTS"], combined["PE_OTM_DISTANCE_POINTS"]],
+        default=np.nan,
     )
     return combined
 
@@ -707,7 +759,11 @@ def main():
     print(f"RSI: {RSI_PERIOD}")
     print(f"ADX: {ADX_PERIOD}, {ADX_SMOOTHING} | Entry filter: ADX > {ADX_MINIMUM:g}")
     print(f"HMA: {HMA_PERIOD} (close above for CE, below for PE)")
-    print(f"Option selection: {OTM_POINTS} points OTM (CE/PE)")
+    print(
+        f"Option selection: {VIX_EXPECTED_MOVE_FRACTION:.1f} × VIX-implied one-day move, "
+        f"rounded to {NIFTY_STRIKE_STEP}-point strikes."
+    )
+    print(f"Quiet-day filter: cumulative NIFTY range >= {QUIET_DAY_RANGE_MIN_PCT:.2%}.")
     print("This script generates entry signals only.")
     print("Stop-loss/target/trailing exits are simulated by backtest_engine.py using 1-minute option data.")
 
@@ -730,6 +786,11 @@ def main():
         keep_multiple_strikes=True
     )
 
+    vix = load_data(
+        VIX_FILE,
+        "INDIA VIX"
+    )
+
     print("\nCalculating indicators and signals...")
 
     spot = calculate_strategy(spot)
@@ -739,7 +800,8 @@ def main():
     combined = align_options(
         spot,
         ce,
-        pe
+        pe,
+        vix,
     )
 
     # Save all candles and indicator conditions.
@@ -776,6 +838,12 @@ def main():
     print("Bullish signals:", bullish)
     print("Bearish signals:", bearish)
     print("Total signals:", len(signals))
+    print("Volatility-active candles:", int(combined["VOLATILITY_ACTIVE"].sum()))
+    print("VIX history available:", int(combined["VIX_CLOSE"].notna().sum()))
+    print(
+        "Median selected OTM distance (points):",
+        round(float(signals["SELECTED_OTM_DISTANCE_POINTS"].median()), 1) if not signals.empty else "n/a",
+    )
 
     print("\nCONDITION COUNTS")
 
@@ -843,6 +911,10 @@ def main():
             "ADX",
             "ADX_STRONG",
             "SELECTED_OPTION",
+            "VIX_CLOSE",
+            "EXPECTED_MOVE_1D",
+            "SELECTED_OTM_DISTANCE_POINTS",
+            "INTRADAY_RANGE_PCT",
             "SELECTED_STRIKE"
         ]
 
