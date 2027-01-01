@@ -30,6 +30,8 @@ from strategy_config import (
     STAMP_DUTY_BUY_PCT,
     GST_RATE,
     ADX_MINIMUM,
+    STRATEGY_EXPERIMENT,
+    HIGH_VOLATILITY_ATR_RATIO,
 )
 
 # =====================================================
@@ -254,14 +256,35 @@ def update_trailing_stop(position, option_candle):
     return (not was_active) and bool(position["trailing_active"])
 
 
+
+def is_expiry_session(timestamp):
+    """Tuesday weekly expiry or a configured holiday-shifted expiry session."""
+    value = pd.Timestamp(timestamp)
+    return (
+        value.weekday() == 1
+        or value.date().isoformat() in ADDITIONAL_EXPIRY_SKIP_DATES
+    )
+
+
+def classify_volatility_regime(atr_expansion_ratio):
+    """Classify signal-time realised volatility relative to the prior ATR median."""
+    ratio = pd.to_numeric(atr_expansion_ratio, errors="coerce")
+    if pd.isna(ratio):
+        return "UNKNOWN"
+    if float(ratio) >= HIGH_VOLATILITY_ATR_RATIO:
+        return "HIGH"
+    if float(ratio) >= 1.0:
+        return "NORMAL"
+    return "LOW"
+
+
 def slippage_per_unit(timestamp):
     """Use a higher assumed per-unit slip on Tuesday expiry sessions."""
-    trade_date = pd.Timestamp(timestamp).date().isoformat()
-    is_expiry_session = (
-        pd.Timestamp(timestamp).weekday() == 1
-        or trade_date in ADDITIONAL_EXPIRY_SKIP_DATES
+    return (
+        EXPIRY_DAY_SLIPPAGE_PER_SIDE
+        if is_expiry_session(timestamp)
+        else SLIPPAGE_PER_SIDE
     )
-    return EXPIRY_DAY_SLIPPAGE_PER_SIDE if is_expiry_session else SLIPPAGE_PER_SIDE
 
 
 def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
@@ -351,8 +374,19 @@ def run_backtest(signals, indicators, ce, pe):
         net_pnl = gross_pnl - statutory_costs
         capital += net_pnl
 
+        entry_for_excursion = float(position["entry_price"])
+        mfe_pct = (
+            (float(position["highest_premium"]) / entry_for_excursion - 1.0) * 100.0
+            if entry_for_excursion > 0 else np.nan
+        )
+        mae_pct = (
+            (float(position["lowest_premium"]) / entry_for_excursion - 1.0) * 100.0
+            if entry_for_excursion > 0 else np.nan
+        )
         trades.append({
             **position,
+            "mfe_pct": mfe_pct,
+            "mae_pct": mae_pct,
             "exit_time": exit_time,
             "exit_market_price": float(market_exit_price),
             "exit_price": exit_fill_price,
@@ -479,6 +513,13 @@ def run_backtest(signals, indicators, ce, pe):
                                 "risk_budget": risk_budget,
                                 "risk_per_lot": risk_per_lot,
                                 "highest_premium": entry_price,
+                                "lowest_premium": entry_price,
+                                "is_expiry_session": bool(pending_entry["is_expiry_session"]),
+                                "volatility_regime": pending_entry["volatility_regime"],
+                                "signal_atr_expansion_ratio": pending_entry["signal_atr_expansion_ratio"],
+                                "signal_vix_close": pending_entry["signal_vix_close"],
+                                "signal_adx": pending_entry["signal_adx"],
+                                "signal_intraday_range_pct": pending_entry["signal_intraday_range_pct"],
                                 "trailing_active": False,
                                 "trailing_stop": None,
                                 "missing_candle_count": 0,
@@ -533,6 +574,15 @@ def run_backtest(signals, indicators, ce, pe):
             else:
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
+                # OHLC-based MFE/MAE includes the full 1-minute exit candle.
+                # Intrabar high/low ordering cannot be reconstructed from OHLC.
+                position["highest_premium"] = max(
+                    float(position["highest_premium"]), float(held_candle["high"])
+                )
+                position["lowest_premium"] = min(
+                    float(position.get("lowest_premium", position["entry_price"])),
+                    float(held_candle["low"]),
+                )
                 exit_result = get_stop_exit(position, held_candle)
                 if exit_result is not None:
                     exit_price, exit_reason = exit_result
@@ -547,14 +597,12 @@ def run_backtest(signals, indicators, ce, pe):
                             flush=True,
                         )
 
-        # Queue fresh entries only while flat; skip Tuesday expiry signals.
+        # Queue fresh entries only while flat. Tuesday/adjusted expiry sessions
+        # are included by default, but can still be excluded through config.
         current_signal = signal_lookup.get(timestamp)
         if current_signal is not None and timestamp.time() < LAST_ENTRY_TIME:
-            is_expiry_session = (
-                timestamp.weekday() == 1
-                or timestamp.date().isoformat() in ADDITIONAL_EXPIRY_SKIP_DATES
-            )
-            if SKIP_TUESDAY_ENTRIES and is_expiry_session:
+            expiry_session = is_expiry_session(timestamp)
+            if SKIP_TUESDAY_ENTRIES and expiry_session:
                 skipped_expiry_signals += 1
             elif position is None and pending_entry is None:
                 signal_type = str(current_signal["SIGNAL"])
@@ -567,6 +615,22 @@ def run_backtest(signals, indicators, ce, pe):
                     "option": option_type,
                     "strike_key": round(strike, 2),
                     "session_date": session_date,
+                    "is_expiry_session": expiry_session,
+                    "signal_atr_expansion_ratio": pd.to_numeric(
+                        current_signal.get("ATR_EXPANSION_RATIO", np.nan), errors="coerce"
+                    ),
+                    "signal_vix_close": pd.to_numeric(
+                        current_signal.get("VIX_CLOSE", np.nan), errors="coerce"
+                    ),
+                    "signal_adx": pd.to_numeric(
+                        current_signal.get("ADX", np.nan), errors="coerce"
+                    ),
+                    "signal_intraday_range_pct": pd.to_numeric(
+                        current_signal.get("INTRADAY_RANGE_PCT", np.nan), errors="coerce"
+                    ),
+                    "volatility_regime": classify_volatility_regime(
+                        current_signal.get("ATR_EXPANSION_RATIO", np.nan)
+                    ),
                 }
 
     if position is not None:
@@ -597,6 +661,7 @@ def _period_metrics(frame):
 def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, skipped_entry_candle, window_start, window_end):
     """Print terminal-only performance, cost, trade and half-window reports."""
     print("\n" + "=" * 100, flush=True)
+    print(f"Research experiment       : {STRATEGY_EXPERIMENT}", flush=True)
     print("NIFTY OPTIONS BACKTEST — FINAL RESULTS", flush=True)
     print("=" * 100, flush=True)
 
@@ -675,6 +740,29 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
 
     first_metrics = _period_metrics(first_half)
     second_metrics = _period_metrics(second_half)
+    print("\nEXPIRY VS NON-EXPIRY PERFORMANCE", flush=True)
+    for expiry_flag, subset in results.groupby("is_expiry_session", dropna=False):
+        metrics = _period_metrics(subset)
+        label = "EXPIRY" if bool(expiry_flag) else "NON-EXPIRY"
+        print(
+            f"{label:12s}: trades={metrics['trades']}, net=₹{metrics['net_pnl']:,.2f}, "
+            f"win={metrics['win_rate']:.1f}%, PF={metrics['profit_factor']:.2f}, "
+            f"avg MFE={float(subset['mfe_pct'].mean()):.2f}%, "
+            f"avg MAE={float(subset['mae_pct'].mean()):.2f}%",
+            flush=True,
+        )
+
+    print("\nPERFORMANCE BY SIGNAL-TIME VOLATILITY REGIME", flush=True)
+    for regime, subset in results.groupby("volatility_regime", dropna=False):
+        metrics = _period_metrics(subset)
+        print(
+            f"{str(regime):8s}: trades={metrics['trades']}, net=₹{metrics['net_pnl']:,.2f}, "
+            f"win={metrics['win_rate']:.1f}%, PF={metrics['profit_factor']:.2f}, "
+            f"avg MFE={float(subset['mfe_pct'].mean()):.2f}%, "
+            f"avg MAE={float(subset['mae_pct'].mean()):.2f}%",
+            flush=True,
+        )
+
     print("\nFIRST HALF VS SECOND HALF OF TEST WINDOW", flush=True)
     print(f"Split date: {midpoint.date()}", flush=True)
     print(
@@ -703,6 +791,13 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
         "Peak ₹": results["highest_premium"],
         "Trail SL ₹": results["trailing_stop"],
         "Trail on": results["trailing_active"],
+        "Expiry": results["is_expiry_session"],
+        "Vol regime": results["volatility_regime"],
+        "ATR ratio": results["signal_atr_expansion_ratio"],
+        "Signal VIX": results["signal_vix_close"],
+        "Signal ADX": results["signal_adx"],
+        "MFE %": results["mfe_pct"],
+        "MAE %": results["mae_pct"],
         "Exit time": pd.to_datetime(results["exit_time"]).astype(str),
         "Exit ₹": results["exit_price"],
         "Exit reason": results["exit_reason"].astype(str),
@@ -714,7 +809,8 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
 
     for column in [
         "Strike", "Entry ₹", "ATR ₹", "Stop %", "Peak ₹", "Trail SL ₹",
-        "Exit ₹", "Risk budget ₹", "Risk per lot ₹", "Slippage ₹", "Fees ₹", "Net P&L ₹",
+        "Exit ₹", "Risk budget ₹", "Risk per lot ₹", "ATR ratio", "Signal VIX",
+        "Signal ADX", "MFE %", "MAE %", "Slippage ₹", "Fees ₹", "Net P&L ₹",
     ]:
         trades_view[column] = pd.to_numeric(trades_view[column], errors="coerce").round(2)
 
@@ -740,6 +836,7 @@ def main():
     else:
         print("Fixed profit target: OFF — trailing stop manages profitable exits.")
     print(f"Position sizing: {RISK_PER_TRADE_PCT:.1%} of current capital at stop risk.")
+    print(f"Research experiment: {STRATEGY_EXPERIMENT}")
     print(f"Tuesday and holiday-shifted expiry entries skipped: {SKIP_TUESDAY_ENTRIES}")
     print(f"Additional Q4-2026 expiry skip dates: {', '.join(ADDITIONAL_EXPIRY_SKIP_DATES)}")
     print(f"Slippage per side: ₹{SLIPPAGE_PER_SIDE:.2f}; Tuesday: ₹{EXPIRY_DAY_SLIPPAGE_PER_SIDE:.2f}")
