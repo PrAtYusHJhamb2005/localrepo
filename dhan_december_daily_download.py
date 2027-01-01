@@ -260,7 +260,7 @@ def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) ->
         else:
             payload = {
                 "securityId": str(NIFTY_SECURITY_ID),
-                "exchangeSegment": INDIA_VIX_EXCHANGE_SEGMENT,
+                "exchangeSegment": INDEX_SEGMENT,
                 "instrument": SPOT_INSTRUMENT,
                 "interval": RAW_INTERVAL,
                 "oi": False,
@@ -290,7 +290,7 @@ def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) ->
             raw_parts.append(part)
 
     if not raw_parts:
-        raise RuntimeError("Dhan returned no NIFTY spot minute candles for the requested year.")
+        raise RuntimeError("Dhan returned no NIFTY spot minute candles for the requested date window.")
 
     raw = pd.concat(raw_parts, ignore_index=True)
     raw["datetime"] = pd.to_datetime(raw["datetime"], errors="coerce")
@@ -334,7 +334,7 @@ def download_india_vix_5m(headers: dict[str, str], start: str, end_exclusive: st
         else:
             payload = {
                 "securityId": str(INDIA_VIX_SECURITY_ID),
-                "exchangeSegment": INDEX_SEGMENT,
+                "exchangeSegment": INDIA_VIX_EXCHANGE_SEGMENT,
                 "instrument": SPOT_INSTRUMENT,
                 "interval": RAW_INTERVAL,
                 "oi": False,
@@ -635,7 +635,7 @@ def validate_data_coverage(
             raise RuntimeError(
                 f"{label} coverage is too small ({len(dates)} trading dates; "
                 f"expected at least {minimum_sessions} for this date window). "
-                "The downloader will not label this a full-year dataset."
+                "The downloader will not label this a complete dataset."
             )
         if dates[0] > start_day + timedelta(days=7) or dates[-1] < end_day - timedelta(days=7):
             raise RuntimeError(
