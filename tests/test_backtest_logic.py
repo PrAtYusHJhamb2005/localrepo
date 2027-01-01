@@ -88,8 +88,13 @@ class TestOptionMacdExit(unittest.TestCase):
         })
         result = add_option_macd_crosses(frame)
         after_gap = result[result["timestamp"] >= pd.Timestamp("2026-12-30 10:00:00")]
-        self.assertFalse(after_gap["MACD_CROSS_DOWN_1M"].any())
-        self.assertFalse(after_gap["MACD_CROSS_UP_1M"].any())
+        first_after_gap = after_gap.iloc[0]
+        # The indicator starts fresh at the first post-gap close; later bars
+        # are allowed to form new crosses within the new continuous segment.
+        self.assertFalse(bool(first_after_gap["MACD_CROSS_DOWN_1M"]))
+        self.assertFalse(bool(first_after_gap["MACD_CROSS_UP_1M"]))
+        self.assertAlmostEqual(float(first_after_gap["MACD_LINE_1M"]), 0.0)
+        self.assertAlmostEqual(float(first_after_gap["MACD_SIGNAL_1M"]), 0.0)
 
 
 class TestExecutionAssumptions(unittest.TestCase):
