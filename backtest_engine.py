@@ -11,6 +11,8 @@ from strategy_config import (
     OPTION_STOP_MIN_PCT,
     OPTION_STOP_MAX_PCT,
     TRAILING_ACTIVATION_R,
+    USE_FIXED_PROFIT_TARGET,
+    FIXED_PROFIT_TARGET_PCT,
     RISK_PER_TRADE_PCT,
     SKIP_TUESDAY_ENTRIES,
     NIFTY_LOT_SIZE as CONFIG_NIFTY_LOT_SIZE,
@@ -156,7 +158,7 @@ def load_inputs():
     signals["SELECTED_STRIKE"] = pd.to_numeric(signals["SELECTED_STRIKE"], errors="coerce")
     signals = signals.dropna(subset=["SELECTED_STRIKE"])
     print(
-        f"\\nOption exit/management resolution: 1 minute | "
+        f"\nOption exit/management resolution: 1 minute | "
         f"CE rows: {len(ce):,} | PE rows: {len(pe):,}",
         flush=True,
     )
@@ -184,21 +186,41 @@ def get_volatility_stop_pct(entry_price, option_candle):
 
 
 def get_stop_exit(position, option_candle):
-    """Check the initial/trailing stop known before this completed 1-minute bar."""
+    """Check the initial/trailing stop and optional target on a completed 1m bar.
+
+    If stop and target both trade inside the same candle, assume the stop hit
+    first because one-minute OHLC does not reveal intrabar order.
+    """
     entry = float(position["entry_price"])
     risk_pct = float(position["risk_pct"])
     initial_stop = entry * (1.0 - risk_pct)
     trailing_stop = position.get("trailing_stop")
     active_stop = max(initial_stop, float(trailing_stop)) if trailing_stop is not None else initial_stop
 
+    target_price = (
+        entry * (1.0 + FIXED_PROFIT_TARGET_PCT)
+        if USE_FIXED_PROFIT_TARGET else None
+    )
     candle_open = float(option_candle["open"])
     candle_low = float(option_candle["low"])
+    candle_high = float(option_candle["high"])
+
     if candle_open <= active_stop:
         reason = "TRAILING STOP (GAP)" if position.get("trailing_active") else "INITIAL STOP (GAP)"
         return candle_open, reason
-    if candle_low <= active_stop:
+    if target_price is not None and candle_open >= target_price:
+        return candle_open, "FIXED TARGET (GAP)"
+
+    stop_hit = candle_low <= active_stop
+    target_hit = target_price is not None and candle_high >= target_price
+    if stop_hit and target_hit:
+        reason = "TRAILING STOP (BOTH LEVELS HIT; CONSERVATIVE)" if position.get("trailing_active") else "INITIAL STOP (BOTH LEVELS HIT; CONSERVATIVE)"
+        return active_stop, reason
+    if stop_hit:
         reason = "TRAILING STOP" if position.get("trailing_active") else "INITIAL STOP"
         return active_stop, reason
+    if target_hit:
+        return target_price, "FIXED TARGET"
     return None
 
 
@@ -500,7 +522,7 @@ def _period_metrics(frame):
 
 def report(results, skipped_signals, skipped_expiry_signals, window_start, window_end):
     """Print terminal-only performance, cost, trade and half-window reports."""
-    print("\\n" + "=" * 100, flush=True)
+    print("\n" + "=" * 100, flush=True)
     print("NIFTY OPTIONS BACKTEST — FINAL RESULTS", flush=True)
     print("=" * 100, flush=True)
 
@@ -510,7 +532,7 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
         print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
         print(f"Tuesday signals skipped  : {skipped_expiry_signals}", flush=True)
         print("Net P&L                  : ₹0.00", flush=True)
-        print("\\nNo completed trades were generated.", flush=True)
+        print("\nNo completed trades were generated.", flush=True)
         return
 
     total_trades = len(results)
@@ -562,7 +584,7 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
             flush=True,
         )
 
-    print("\\nEXIT REASONS", flush=True)
+    print("\nEXIT REASONS", flush=True)
     print("-" * 100, flush=True)
     for reason, count in results["exit_reason"].value_counts().items():
         print(f"{str(reason):70s} {int(count):>6d}", flush=True)
@@ -576,7 +598,7 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
 
     first_metrics = _period_metrics(first_half)
     second_metrics = _period_metrics(second_half)
-    print("\\nFIRST HALF VS SECOND HALF OF TEST WINDOW", flush=True)
+    print("\nFIRST HALF VS SECOND HALF OF TEST WINDOW", flush=True)
     print(f"Split date: {midpoint.date()}", flush=True)
     print(
         f"First half  ({start_ts.date()} to {midpoint.date()}): "
@@ -619,14 +641,14 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
     ]:
         trades_view[column] = pd.to_numeric(trades_view[column], errors="coerce").round(2)
 
-    print("\\nTRADE-BY-TRADE RESULTS", flush=True)
+    print("\nTRADE-BY-TRADE RESULTS", flush=True)
     print("-" * 100, flush=True)
     print(trades_view.to_string(index=False, max_rows=None), flush=True)
-    print("\\nEND OF BACKTEST REPORT", flush=True)
+    print("\nEND OF BACKTEST REPORT", flush=True)
 
 
 def main():
-    print("\\n====================================")
+    print("\n====================================")
     print("NIFTY WEEKLY OPTIONS BACKTEST")
     print("====================================")
     print(f"Entry: SuperTrend + EMA 7/21 + HMA {HMA_PERIOD} + MACD + RSI + ADX > {ADX_MINIMUM:g}")
@@ -636,7 +658,10 @@ def main():
         f"Stop: 1.5 x option 1m ATR, clamped {OPTION_STOP_MIN_PCT:.0%} to {OPTION_STOP_MAX_PCT:.0%}; "
         f"trailing activates at +{TRAILING_ACTIVATION_R:g}R and uses the same distance."
     )
-    print("Fixed profit target: OFF — trailing stop manages profitable exits.")
+    if USE_FIXED_PROFIT_TARGET:
+        print(f"Fixed profit target: ON at +{FIXED_PROFIT_TARGET_PCT:.0%} of entry premium.")
+    else:
+        print("Fixed profit target: OFF — trailing stop manages profitable exits.")
     print(f"Position sizing: {RISK_PER_TRADE_PCT:.1%} of current capital at stop risk.")
     print(f"Tuesday entries skipped: {SKIP_TUESDAY_ENTRIES}")
     print(f"Slippage per side: ₹{SLIPPAGE_PER_SIDE:.2f}; Tuesday: ₹{EXPIRY_DAY_SLIPPAGE_PER_SIDE:.2f}")
@@ -645,7 +670,7 @@ def main():
     print("No live orders are placed.")
 
     signals, indicators, ce, pe = load_inputs()
-    print(f"\\nValid entry signals after quiet-day filter: {len(signals)}", flush=True)
+    print(f"\nValid entry signals after quiet-day filter: {len(signals)}", flush=True)
     results, skipped, skipped_expiry = run_backtest(signals, indicators, ce, pe)
     report(
         results,
@@ -654,7 +679,7 @@ def main():
         indicators["timestamp"].min(),
         indicators["timestamp"].max(),
     )
-    print("\\nBACKTEST COMPLETE — no orders were placed.", flush=True)
+    print("\nBACKTEST COMPLETE — no orders were placed.", flush=True)
 
 
 if __name__ == "__main__":
