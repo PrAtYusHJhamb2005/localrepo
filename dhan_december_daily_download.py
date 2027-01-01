@@ -243,7 +243,7 @@ def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) ->
     raw_parts: list[pd.DataFrame] = []
     chunks = list(date_chunks(start, end_exclusive, SPOT_REQUEST_CHUNK_DAYS))
     print(
-        f"\\n[SPOT] Fetching 1-minute NIFTY candles in {SPOT_REQUEST_CHUNK_DAYS}-day chunks "
+        f"\n[SPOT] Fetching 1-minute NIFTY candles in {SPOT_REQUEST_CHUNK_DAYS}-day chunks "
         f"({len(chunks)} requests maximum).",
         flush=True,
     )
@@ -268,7 +268,7 @@ def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) ->
                 "toDate": f"{chunk_end} 15:30:00",
             }
             print(
-                f"\\n[SPOT {index:02d}/{len(chunks):02d}] Requesting "
+                f"\n[SPOT {index:02d}/{len(chunks):02d}] Requesting "
                 f"{chunk_start} to {chunk_end} (end-exclusive)",
                 flush=True,
             )
@@ -304,7 +304,7 @@ def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) ->
         raise RuntimeError("Spot resampling produced no 5-minute candles.")
     path = OUTPUT_DIR / "NIFTY_SPOT_5MIN.csv"
     result.to_csv(path, index=False)
-    print(f"\\n[SPOT] Saved {len(result):,} five-minute candles -> {path}", flush=True)
+    print(f"\n[SPOT] Saved {len(result):,} five-minute candles -> {path}", flush=True)
     return result
 
 
@@ -317,7 +317,7 @@ def download_india_vix_5m(headers: dict[str, str], start: str, end_exclusive: st
     raw_parts: list[pd.DataFrame] = []
 
     print(
-        f"\\n[VIX] Fetching India VIX 1-minute candles for {len(chunks)} chunks "
+        f"\n[VIX] Fetching India VIX 1-minute candles for {len(chunks)} chunks "
         f"using Dhan security ID {INDIA_VIX_SECURITY_ID} on {INDIA_VIX_EXCHANGE_SEGMENT}.",
         flush=True,
     )
@@ -342,7 +342,7 @@ def download_india_vix_5m(headers: dict[str, str], start: str, end_exclusive: st
                 "toDate": f"{chunk_end} 15:30:00",
             }
             print(
-                f"\\n[VIX {index:02d}/{len(chunks):02d}] Requesting {chunk_start} to {chunk_end}",
+                f"\n[VIX {index:02d}/{len(chunks):02d}] Requesting {chunk_start} to {chunk_end}",
                 flush=True,
             )
             response = request_json(
@@ -468,7 +468,7 @@ def fetch_all_option_minutes(
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"\\n[OPTIONS] One calendar day per API request. "
+        f"\n[OPTIONS] One calendar day per API request. "
         f"{len(trading_dates)} NIFTY trading dates: {trading_dates[0]} to {trading_dates[-1]}.",
         flush=True,
     )
@@ -510,8 +510,8 @@ def fetch_all_option_minutes(
                     )
                 except Exception as exc:
                     raise RuntimeError(
-                        f"Rolling-options download stopped at {request_label}.\\n"
-                        f"Completed checkpoints are saved and will be reused on rerun.\\n{exc}"
+                        f"Rolling-options download stopped at {request_label}.\n"
+                        f"Completed checkpoints are saved and will be reused on rerun.\n{exc}"
                     ) from exc
 
                 part["request_from_date"] = chunk_start
@@ -621,7 +621,7 @@ def validate_data_coverage(
     span_days = (pd.Timestamp(end_exclusive) - pd.Timestamp(start)).days
     minimum_sessions = max(10, int(span_days * 0.55))
 
-    print("\\nCOVERAGE CHECK")
+    print("\nCOVERAGE CHECK")
     print(f"Requested calendar window: {start_day} through {end_day} ({span_days} days)")
     for label, frame in (("SPOT", spot), ("INDIA VIX", vix), ("CE", ce), ("PE", pe)):
         dates = sorted(pd.to_datetime(frame["datetime"], errors="coerce").dropna().dt.date.unique())
@@ -667,7 +667,7 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
     print("No full download is started.")
     failures: list[str] = []
 
-    print(f"\\n[VIX PROBE] India VIX security ID {INDIA_VIX_SECURITY_ID}", flush=True)
+    print(f"\n[VIX PROBE] India VIX security ID {INDIA_VIX_SECURITY_ID}", flush=True)
     try:
         vix_payload = {
             "securityId": str(INDIA_VIX_SECURITY_ID),
@@ -748,7 +748,7 @@ def main() -> None:
     if args.probe_only:
         probe_start = (pd.Timestamp(end_exclusive) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
         run_probe_matrix(headers, probe_start, end_exclusive)
-        print("\\nProbe only: no full download was started and no orders were placed.")
+        print("\nProbe only: no full download was started and no orders were placed.")
         return
 
     print("=" * 78)
@@ -763,7 +763,7 @@ def main() -> None:
     print("         Wider history helps track fixed option contracts as NIFTY moves.")
     print("India VIX: 1-minute index history, resampled to 5-minute candles for expected-move strikes.")
     print("Completed spot, VIX and option checkpoints are cached for safe resume.")
-    print("No live orders will be placed.\\n")
+    print("No live orders will be placed.\n")
 
     spot = download_spot_5m(headers, start, end_exclusive)
     vix = download_india_vix_5m(headers, start, end_exclusive)
@@ -781,12 +781,12 @@ def main() -> None:
     pe_path = OUTPUT_DIR / "NIFTY_OTM_PE_5MIN.csv"
     ce.to_csv(ce_path, index=False)
     pe.to_csv(pe_path, index=False)
-    print(f"\\n[CE] Saved {len(ce):,} strike-candles -> {ce_path}")
+    print(f"\n[CE] Saved {len(ce):,} strike-candles -> {ce_path}")
     print(f"[PE] Saved {len(pe):,} strike-candles -> {pe_path}")
 
     validate_data_coverage(spot, ce, pe, vix, start, end_exclusive)
 
-    print("\\nDOWNLOAD COMPLETE")
+    print("\nDOWNLOAD COMPLETE")
     print(f"NIFTY spot 5m candles : {len(spot):,}")
     print(f"NIFTY CE 5m rows      : {len(ce):,}")
     print(f"NIFTY PE 5m rows      : {len(pe):,}")
@@ -794,7 +794,7 @@ def main() -> None:
     print(f"India VIX 1m raw      : {len(pd.read_csv(OUTPUT_DIR / 'INDIA_VIX_1MIN_RAW.csv')):,}")
     print(f"NIFTY option 1m rows  : {len(option_minutes):,}")
     print(f"Output directory      : {OUTPUT_DIR.resolve()}")
-    print("\\nNext run:")
+    print("\nNext run:")
     print("python strategy_engine.py")
     print("python backtest_engine.py")
 
