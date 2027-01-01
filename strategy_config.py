@@ -33,6 +33,13 @@ RISK_PER_TRADE_PCT = 0.01  # Risk 1% of current backtest capital per trade.
 
 # Expiry-day policy. NIFTY weekly expiry is Tuesday; skip fresh entries that day.
 SKIP_TUESDAY_ENTRIES = True
+# Q4 2026 Tuesday exchange holidays; weekly expiry moves to the previous session.
+# Update this list from the relevant NSE holiday calendar when testing another period.
+ADDITIONAL_EXPIRY_SKIP_DATES = (
+    "2026-10-19",  # 20-Oct-2026 Tuesday holiday
+    "2026-11-09",  # 10-Nov-2026 Tuesday holiday
+    "2026-11-23",  # 24-Nov-2026 Tuesday holiday
+)
 
 # Execution assumptions for NSE NIFTY options.
 NIFTY_LOT_SIZE = 65  # Verify against the dated contract master before testing other date ranges.
