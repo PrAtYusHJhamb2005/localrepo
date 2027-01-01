@@ -62,7 +62,7 @@ This is a volatility-scaled proxy, not an option delta calculation. Delta-based 
 ## Risk management and position size
 
 - No fixed profit target by default. Open positions are managed by the trailing stop and intraday square-off. An optional +100% target can be enabled by setting `USE_FIXED_PROFIT_TARGET = True` in `strategy_config.py`; its level is `FIXED_PROFIT_TARGET_PCT = 1.00`.
-- Option ATR: Wilder-style ATR(14) calculated from the held contract's own earlier 1-minute candles.
+- Option ATR: Wilder-style ATR(14) calculated from the held contract's own earlier consecutive 1-minute candles. ATR uses only prior completed minutes. If enough consecutive history is unavailable at entry, that signal is skipped rather than falling back to a fixed stop.
 - Initial stop distance: 1.5 × option ATR / entry premium, clamped between 15% and 30%.
 - Trailing stop distance: the same ATR-derived percentage.
 - Trailing activation: after premium reaches +1R. The stop trails the highest premium, with a stop-level floor at entry premium. A gap can still produce a fill below the stop level.
@@ -93,6 +93,6 @@ python strategy_engine.py
 python -u backtest_engine.py
 ```
 
-The report prints in the terminal: net P&L, win rate, profit factor, expectancy, maximum drawdown, charges, slippage, missing 1-minute held-contract bars, expiry-day skipped signals, exit reasons, trade-by-trade fills and a first-half versus second-half performance split of the selected three-month window.
+The report prints in the terminal: net P&L, win rate, profit factor, expectancy, maximum drawdown, charges, slippage, missing 1-minute held-contract bars, expiry-day skipped signals, ATR-unavailable skips, exit reasons, trade-by-trade fills and a first-half versus second-half performance split of the selected three-month window.
 
 This is a historical research/backtest implementation. It does not place live orders or manage live positions. No parameter should be considered validated until the results are checked for complete data coverage and performance in both halves of the test window.
