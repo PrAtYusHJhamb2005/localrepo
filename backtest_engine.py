@@ -4,19 +4,28 @@ import numpy as np
 from pathlib import Path
 
 from strategy_config import (
-    OTM_POINTS,
     HMA_PERIOD,
-    STOP_LOSS_PCT,
-    RISK_REWARD_RATIO,
-    TRAILING_STOP_PCT,
+    OPTION_ATR_PERIOD,
+    OPTION_ATR_MIN_PERIODS,
+    OPTION_ATR_MULTIPLIER,
+    OPTION_STOP_MIN_PCT,
+    OPTION_STOP_MAX_PCT,
     TRAILING_ACTIVATION_R,
+    RISK_PER_TRADE_PCT,
+    SKIP_TUESDAY_ENTRIES,
     NIFTY_LOT_SIZE as CONFIG_NIFTY_LOT_SIZE,
     INITIAL_CAPITAL as CONFIG_INITIAL_CAPITAL,
-    CAPITAL_PER_TRADE as CONFIG_CAPITAL_PER_TRADE,
     LAST_ENTRY_TIME as CONFIG_LAST_ENTRY_TIME,
     FORCED_SQUARE_OFF_TIME as CONFIG_FORCED_SQUARE_OFF_TIME,
     BROKERAGE_PER_ORDER as CONFIG_BROKERAGE_PER_ORDER,
-    OTHER_COST_PER_ORDER as CONFIG_OTHER_COST_PER_ORDER,
+    SLIPPAGE_PER_SIDE,
+    EXPIRY_DAY_SLIPPAGE_PER_SIDE,
+    NSE_OPTION_TXN_CHARGE_PCT,
+    NSE_IPFT_PER_CRORE,
+    SEBI_TURNOVER_FEE_PER_CRORE,
+    STT_SELL_PCT,
+    STAMP_DUTY_BUY_PCT,
+    GST_RATE,
     ADX_MINIMUM,
 )
 
@@ -28,17 +37,74 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "historical_data"
 
 INITIAL_CAPITAL = CONFIG_INITIAL_CAPITAL
-CAPITAL_PER_TRADE = CONFIG_CAPITAL_PER_TRADE
 BROKERAGE_PER_ORDER = CONFIG_BROKERAGE_PER_ORDER
-OTHER_COST_PER_ORDER = CONFIG_OTHER_COST_PER_ORDER
 NIFTY_LOT_SIZE = int(os.getenv("NIFTY_LOT_SIZE", str(CONFIG_NIFTY_LOT_SIZE)))
 LAST_ENTRY_TIME = pd.Timestamp(f"{CONFIG_LAST_ENTRY_TIME}:00").time()
 FORCED_SQUARE_OFF_TIME = pd.Timestamp(f"{CONFIG_FORCED_SQUARE_OFF_TIME}:00").time()
-TARGET_PCT = STOP_LOSS_PCT * RISK_REWARD_RATIO
 
 ALIGNED_FILE = DATA_DIR / "NIFTY_ALIGNED_INDICATORS.csv"
 SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
 OPTION_1M_FILE = DATA_DIR / "NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv"
+
+
+def prepare(df, name, keep_multiple_strikes=False):
+    df = df.copy()
+    if "datetime" not in df.columns:
+        raise ValueError(f"{name}: datetime column missing.")
+    df["timestamp"] = pd.to_datetime(df["datetime"], errors="coerce")
+    df = df.dropna(subset=["timestamp"])
+
+    session_times = df["timestamp"].dt.time
+    df = df[
+        session_times.between(
+            pd.Timestamp("09:15:00").time(),
+            pd.Timestamp("15:25:00").time(),
+        )
+    ].copy()
+
+    for col in ["open", "high", "low", "close"]:
+        if col not in df.columns:
+            raise ValueError(f"{name}: required column '{col}' missing.")
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=["open", "high", "low", "close"])
+
+    if keep_multiple_strikes:
+        if "strike" not in df.columns:
+            raise ValueError(f"{name}: strike column missing; needed to track one absolute option contract.")
+        df["strike"] = pd.to_numeric(df["strike"], errors="coerce")
+        df = df.dropna(subset=["strike"])
+        df["strike_key"] = df["strike"].round(2)
+        df = df.sort_values(["timestamp", "strike_key"])
+        df = df.drop_duplicates(["timestamp", "strike_key"], keep="last")
+
+        # ATR uses earlier completed 1-minute bars of the same strike/session.
+        session_dates = df["timestamp"].dt.date
+        group_keys = [df["strike_key"], session_dates]
+        previous_close = df.groupby(group_keys, sort=False)["close"].shift(1)
+        true_range = pd.concat(
+            [
+                df["high"] - df["low"],
+                (df["high"] - previous_close).abs(),
+                (df["low"] - previous_close).abs(),
+            ],
+            axis=1,
+        ).max(axis=1)
+        df["OPTION_ATR_1M"] = true_range.groupby(
+            group_keys, sort=False
+        ).transform(
+            lambda values: values.rolling(
+                OPTION_ATR_PERIOD,
+                min_periods=OPTION_ATR_MIN_PERIODS,
+            ).mean().shift(1)
+        )
+    else:
+        df = df.sort_values("timestamp").drop_duplicates("timestamp", keep="last")
+
+    df = df.reset_index(drop=True)
+    if not df.empty:
+        print(f"{name}: {len(df):,} candles | {df['timestamp'].min()} to {df['timestamp'].max()}")
+    return df
+
 def prepare(df, name, keep_multiple_strikes=False):
     df = df.copy()
     if "datetime" not in df.columns:
@@ -76,43 +142,44 @@ def load_inputs():
     for file in [ALIGNED_FILE, SIGNALS_FILE, OPTION_1M_FILE]:
         if not file.exists():
             raise FileNotFoundError(
-                f"Missing file: {file}. Re-run dhan_december_daily_download.py. "
-                "The backtest now requires the raw one-minute option history for accurate stop/target testing."
+                f"Missing file: {file}. Run dhan_december_daily_download.py first. "
+                "The strategy now requires raw 1-minute option history."
             )
 
     indicators = prepare(pd.read_csv(ALIGNED_FILE), "5-MINUTE NIFTY INDICATORS")
     signals = prepare(pd.read_csv(SIGNALS_FILE), "5-MINUTE ENTRY SIGNALS")
 
     raw_options = pd.read_csv(OPTION_1M_FILE)
-    required_option_columns = {"datetime", "option_type", "strike", "open", "high", "low", "close"}
-    missing_option_columns = required_option_columns - set(raw_options.columns)
-    if missing_option_columns:
+    required_option_columns = {
+        "datetime", "option_type", "strike", "open", "high", "low", "close"
+    }
+    missing = required_option_columns - set(raw_options.columns)
+    if missing:
         raise ValueError(
             "One-minute option history is missing columns: "
-            + ", ".join(sorted(missing_option_columns))
+            + ", ".join(sorted(missing))
         )
 
     raw_options["option_type"] = raw_options["option_type"].astype(str).str.upper().str.strip()
     ce_raw = raw_options[raw_options["option_type"] == "CE"].copy()
     pe_raw = raw_options[raw_options["option_type"] == "PE"].copy()
     if ce_raw.empty or pe_raw.empty:
-        raise ValueError(
-            "The one-minute option file must contain both CE and PE rows. "
-            "Re-run dhan_december_daily_download.py to regenerate it."
-        )
+        raise ValueError("The raw one-minute options file must contain CE and PE rows.")
 
     ce = prepare(ce_raw, "1-MINUTE CE HISTORY", keep_multiple_strikes=True)
     pe = prepare(pe_raw, "1-MINUTE PE HISTORY", keep_multiple_strikes=True)
 
-    required = {
-        "ST_BULLISH", "ST_BEARISH",
-        f"HMA_{HMA_PERIOD}", "HMA_BULLISH", "HMA_BEARISH", "ADX", "ADX_STRONG",
+    required_indicators = {
+        "ST_BULLISH", "ST_BEARISH", f"HMA_{HMA_PERIOD}",
+        "HMA_BULLISH", "HMA_BEARISH", "ADX", "ADX_STRONG",
+        "VOLATILITY_ACTIVE", "VIX_CLOSE", "EXPECTED_MOVE_1D",
     }
-    missing = required - set(indicators.columns)
-    if missing:
+    missing_indicators = required_indicators - set(indicators.columns)
+    if missing_indicators:
         raise ValueError(
-            "Aligned indicator file is missing columns: " + ", ".join(sorted(missing))
-            + ". Re-run strategy_engine.py to regenerate indicators with the ADX entry filter."
+            "Aligned indicator file is missing columns: "
+            + ", ".join(sorted(missing_indicators))
+            + ". Re-run strategy_engine.py after downloading India VIX data."
         )
     if "SIGNAL" not in signals.columns or "SELECTED_STRIKE" not in signals.columns:
         raise ValueError("Entry signals must contain SIGNAL and SELECTED_STRIKE. Re-run strategy_engine.py.")
@@ -121,12 +188,11 @@ def load_inputs():
     signals["SELECTED_STRIKE"] = pd.to_numeric(signals["SELECTED_STRIKE"], errors="coerce")
     signals = signals.dropna(subset=["SELECTED_STRIKE"])
     print(
-        f"\nOption exit/management resolution: 1 minute | "
+        f"\\nOption exit/management resolution: 1 minute | "
         f"CE rows: {len(ce):,} | PE rows: {len(pe):,}",
         flush=True,
     )
     return signals, indicators, ce, pe
-
 
 def build_timestamp_lookup(df):
     return {row["timestamp"]: row for _, row in df.iterrows()}
@@ -140,66 +206,86 @@ def build_contract_lookup(df):
     }
 
 
-def get_risk_reward_exit(position, option_candle):
-    """Check the stop/target levels that were active before this 5-minute bar.
+def get_volatility_stop_pct(entry_price, option_candle):
+    """Derive risk distance from the held option's preceding 1-minute ATR."""
+    atr = pd.to_numeric(option_candle.get("OPTION_ATR_1M"), errors="coerce")
+    if pd.isna(atr) or float(atr) <= 0 or entry_price <= 0:
+        return OPTION_STOP_MIN_PCT, False
+    raw_pct = OPTION_ATR_MULTIPLIER * float(atr) / float(entry_price)
+    return float(np.clip(raw_pct, OPTION_STOP_MIN_PCT, OPTION_STOP_MAX_PCT)), True
 
-    The trailing stop is updated only after the candle is complete. This avoids
-    using a bar's high to move the stop and then assuming its low happened later.
-    If both stop and target are inside one candle, the stop is assumed first.
-    """
+
+def get_stop_exit(position, option_candle):
+    """Check the initial/trailing stop known before this completed 1-minute bar."""
     entry = float(position["entry_price"])
-    initial_stop = entry * (1.0 - STOP_LOSS_PCT)
-    target_price = entry * (1.0 + TARGET_PCT)
+    risk_pct = float(position["risk_pct"])
+    initial_stop = entry * (1.0 - risk_pct)
     trailing_stop = position.get("trailing_stop")
     active_stop = max(initial_stop, float(trailing_stop)) if trailing_stop is not None else initial_stop
 
     candle_open = float(option_candle["open"])
     candle_low = float(option_candle["low"])
-    candle_high = float(option_candle["high"])
-
-    # A gap through a protective stop is filled at the worse candle open.
     if candle_open <= active_stop:
-        reason = "TRAILING STOP (GAP)" if position.get("trailing_active") else "STOP LOSS (GAP)"
+        reason = "TRAILING STOP (GAP)" if position.get("trailing_active") else "INITIAL STOP (GAP)"
         return candle_open, reason
-    # A gap above the target is filled at the better candle open.
-    if candle_open >= target_price:
-        return candle_open, "TARGET (GAP)"
-
-    stop_hit = candle_low <= active_stop
-    target_hit = candle_high >= target_price
-
-    if stop_hit and target_hit:
-        reason = "TRAILING STOP (BOTH LEVELS HIT; CONSERVATIVE)" if position.get("trailing_active") else "STOP LOSS (BOTH LEVELS HIT; CONSERVATIVE)"
+    if candle_low <= active_stop:
+        reason = "TRAILING STOP" if position.get("trailing_active") else "INITIAL STOP"
         return active_stop, reason
-    if stop_hit:
-        reason = "TRAILING STOP" if position.get("trailing_active") else "STOP LOSS"
-        return active_stop, reason
-    if target_hit:
-        return target_price, "TARGET"
     return None
 
 
 def update_trailing_stop(position, option_candle):
-    """Update the peak premium and trail after a completed 5-minute candle.
-
-    The trail arms at +1R. It follows 10% below the highest premium since entry,
-    with a stop-level floor at entry premium. A gap through that level can still
-    execute below entry. The new level becomes active from the next 5-minute candle.
-    """
+    """Trail by the same ATR-derived percentage; new stop applies next minute."""
     entry = float(position["entry_price"])
-    candle_high = float(option_candle["high"])
-    peak = max(float(position["highest_premium"]), candle_high)
+    risk_pct = float(position["risk_pct"])
+    peak = max(float(position["highest_premium"]), float(option_candle["high"]))
     position["highest_premium"] = peak
 
-    activation_price = entry * (1.0 + STOP_LOSS_PCT * TRAILING_ACTIVATION_R)
+    activation_price = entry * (1.0 + risk_pct * TRAILING_ACTIVATION_R)
     was_active = bool(position["trailing_active"])
     if peak >= activation_price:
         position["trailing_active"] = True
-        candidate = max(entry, peak * (1.0 - TRAILING_STOP_PCT))
+        candidate = max(entry, peak * (1.0 - risk_pct))
         prior = position.get("trailing_stop")
         position["trailing_stop"] = max(float(prior), candidate) if prior is not None else candidate
-
     return (not was_active) and bool(position["trailing_active"])
+
+
+def slippage_per_unit(timestamp):
+    """Use a higher assumed per-unit slip on Tuesday expiry sessions."""
+    return (
+        EXPIRY_DAY_SLIPPAGE_PER_SIDE
+        if pd.Timestamp(timestamp).weekday() == 1
+        else SLIPPAGE_PER_SIDE
+    )
+
+
+def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
+    """Approximate NSE option levies for a completed buy/sell, before rounding."""
+    buy_turnover = float(entry_fill_price) * int(quantity)
+    sell_turnover = float(exit_fill_price) * int(quantity)
+    total_turnover = buy_turnover + sell_turnover
+
+    brokerage = 2.0 * BROKERAGE_PER_ORDER
+    exchange = total_turnover * NSE_OPTION_TXN_CHARGE_PCT
+    sebi = total_turnover * SEBI_TURNOVER_FEE_PER_CRORE / 10_000_000.0
+    ipft = total_turnover * NSE_IPFT_PER_CRORE / 10_000_000.0
+    stt = sell_turnover * STT_SELL_PCT
+    stamp = buy_turnover * STAMP_DUTY_BUY_PCT
+    gst = GST_RATE * (brokerage + exchange + sebi + ipft)
+    total = brokerage + exchange + sebi + ipft + stt + stamp + gst
+
+    return {
+        "brokerage": brokerage,
+        "exchange_charges": exchange,
+        "sebi_charges": sebi,
+        "ipft_charges": ipft,
+        "stt": stt,
+        "stamp_duty": stamp,
+        "gst": gst,
+        "total_charges": total,
+    }
+
 
 
 def run_backtest(signals, indicators, ce, pe):
@@ -218,72 +304,110 @@ def run_backtest(signals, indicators, ce, pe):
     pending_entry = None
     trades = []
     skipped_signals = 0
+    skipped_expiry_signals = 0
 
-    def close_position(exit_time, exit_price, exit_reason, exit_signal_time=None):
+    def close_position(exit_time, market_exit_price, exit_reason):
         nonlocal capital, position
-        gross_pnl = (float(exit_price) - position["entry_price"]) * position["quantity"]
-        costs = 2 * BROKERAGE_PER_ORDER + 2 * OTHER_COST_PER_ORDER
-        net_pnl = gross_pnl - costs
+
+        quantity = int(position["quantity"])
+        exit_slippage_per_unit = slippage_per_unit(exit_time)
+        exit_fill_price = max(0.0, float(market_exit_price) - exit_slippage_per_unit)
+        entry_fill_price = float(position["entry_price"])
+
+        # Gross P&L includes slippage because actual simulated fills are used.
+        gross_pnl = (exit_fill_price - entry_fill_price) * quantity
+        entry_slippage_cost = float(position["entry_slippage_per_unit"]) * quantity
+        exit_slippage_cost = exit_slippage_per_unit * quantity
+        total_slippage_cost = entry_slippage_cost + exit_slippage_cost
+
+        charge_breakdown = calculate_statutory_charges(
+            entry_fill_price, exit_fill_price, quantity
+        )
+        statutory_costs = charge_breakdown["total_charges"]
+        net_pnl = gross_pnl - statutory_costs
         capital += net_pnl
+
         trades.append({
             **position,
-            "exit_signal_time": exit_signal_time,
             "exit_time": exit_time,
-            "exit_price": float(exit_price),
-            "exit_reason": exit_reason,
+            "exit_market_price": float(market_exit_price),
+            "exit_price": exit_fill_price,
+            "exit_slippage_per_unit": exit_slippage_per_unit,
+            "entry_slippage_cost": entry_slippage_cost,
+            "exit_slippage_cost": exit_slippage_cost,
+            "slippage_cost": total_slippage_cost,
+            **charge_breakdown,
+            "costs": statutory_costs,
             "gross_pnl": gross_pnl,
-            "costs": costs,
             "net_pnl": net_pnl,
             "capital_after_trade": capital,
+            "exit_reason": exit_reason,
         })
-        print(f"Closed {position['option']} {position['strike']:g} | {exit_reason} | Net P&L: ₹{net_pnl:.2f}")
+        print(
+            f"Closed {position['option']} {position['strike']:g} | {exit_reason} | "
+            f"Exit fill: ₹{exit_fill_price:.2f} | Net P&L: ₹{net_pnl:.2f}",
+            flush=True,
+        )
         position = None
 
     for timestamp in timeline:
         session_date = timestamp.date()
 
-        # The strategy is intraday. Never carry a rolling-expiry contract into
-        # the next session, because the rolling weekly expiry may have changed.
+        # Never carry an open trade overnight.
         if position is not None and position["session_date"] != session_date:
             close_position(
                 position["last_candle_time"],
                 position["last_candle_close"],
                 "END OF SESSION",
-                None,
             )
         if pending_entry is not None and pending_entry["session_date"] != session_date:
             pending_entry = None
             skipped_signals += 1
 
-        # Mandatory intraday square-off at/after 15:20 IST. Prefer the same
-        # absolute contract's 5-minute OPEN at this timestamp; otherwise use
-        # the last recorded same-contract CLOSE and clearly label the fallback.
+        # Force square-off at/after 15:20 IST on the held absolute contract.
         if position is not None and timestamp.time() >= FORCED_SQUARE_OFF_TIME:
-            exit_row = option_data[position["option"]].get((timestamp, position["strike_key"]))
+            exit_row = option_data[position["option"]].get(
+                (timestamp, position["strike_key"])
+            )
             if exit_row is not None and float(exit_row["open"]) > 0:
-                close_position(timestamp, float(exit_row["open"]), "FORCED SQUARE-OFF", None)
+                close_position(timestamp, float(exit_row["open"]), "FORCED SQUARE-OFF")
             else:
-                close_position(position["last_candle_time"], position["last_candle_close"], "FORCED SQUARE-OFF (LAST AVAILABLE CLOSE)", None)
+                close_position(
+                    position["last_candle_time"],
+                    position["last_candle_close"],
+                    "FORCED SQUARE-OFF (LAST AVAILABLE CLOSE)",
+                )
             pending_entry = None
             continue
 
-        # The signal datetime labels the START of its completed five-minute
-        # NIFTY candle. Entry is not allowed before the next 5-minute bucket
-        # opens (signal time + 5 minutes), even though option data is 1-minute.
-        # Use the first available one-minute option OPEN at/after that time.
+        # A 5-minute signal candle is labelled by its opening timestamp.
+        # Wait 5 minutes, then enter at the first available 1-minute option OPEN.
         if position is None and pending_entry is not None:
-            if timestamp >= pending_entry["execution_time"] and session_date == pending_entry["session_date"]:
+            if (
+                timestamp >= pending_entry["execution_time"]
+                and session_date == pending_entry["session_date"]
+            ):
                 option_type = pending_entry["option"]
                 strike_key = pending_entry["strike_key"]
                 entry_row = option_data[option_type].get((timestamp, strike_key))
                 if entry_row is not None:
-                    entry_price = float(entry_row["open"])
-                    if entry_price > 0:
-                        budget = min(float(CAPITAL_PER_TRADE), max(0.0, float(capital)))
-                        lot_cost = entry_price * NIFTY_LOT_SIZE
-                        lots = int(budget // lot_cost) if lot_cost > 0 else 0
+                    raw_entry_price = float(entry_row["open"])
+                    if raw_entry_price > 0:
+                        entry_slippage = slippage_per_unit(timestamp)
+                        entry_price = raw_entry_price + entry_slippage
+                        risk_pct, atr_available = get_volatility_stop_pct(entry_price, entry_row)
+
+                        risk_budget = max(0.0, float(capital)) * RISK_PER_TRADE_PCT
+                        stop_risk_per_unit = entry_price * risk_pct + (2.0 * entry_slippage)
+                        risk_per_lot = stop_risk_per_unit * NIFTY_LOT_SIZE
+                        lots_by_risk = int(risk_budget // risk_per_lot) if risk_per_lot > 0 else 0
+                        lot_premium = entry_price * NIFTY_LOT_SIZE
+                        lots_by_capital = int(max(0.0, capital) // lot_premium) if lot_premium > 0 else 0
+                        lots = min(lots_by_risk, lots_by_capital)
                         quantity = lots * NIFTY_LOT_SIZE
+
                         if quantity > 0:
+                            atr_value = pd.to_numeric(entry_row.get("OPTION_ATR_1M"), errors="coerce")
                             position = {
                                 "signal_time": pending_entry["signal_time"],
                                 "signal_type": pending_entry["signal_type"],
@@ -292,11 +416,18 @@ def run_backtest(signals, indicators, ce, pe):
                                 "strike_key": strike_key,
                                 "security_id": entry_row.get("security_id", "ROLLING_HISTORICAL_ONLY"),
                                 "entry_time": timestamp,
+                                "entry_market_price": raw_entry_price,
                                 "entry_price": entry_price,
+                                "entry_slippage_per_unit": entry_slippage,
+                                "option_atr_1m": float(atr_value) if pd.notna(atr_value) else np.nan,
+                                "atr_stop_fallback": not atr_available,
+                                "risk_pct": risk_pct,
+                                "risk_budget": risk_budget,
+                                "risk_per_lot": risk_per_lot,
                                 "highest_premium": entry_price,
-                                "missing_candle_count": 0,
                                 "trailing_active": False,
                                 "trailing_stop": None,
+                                "missing_candle_count": 0,
                                 "quantity": quantity,
                                 "lots": lots,
                                 "lot_size": NIFTY_LOT_SIZE,
@@ -307,85 +438,103 @@ def run_backtest(signals, indicators, ce, pe):
                             }
                             print(
                                 f"Opened {option_type} {position['strike']:g} | {timestamp} | "
-                                f"Entry: {entry_price:.2f} | Lots: {lots} x "
-                                f"{NIFTY_LOT_SIZE} = {quantity} units"
+                                f"Fill ₹{entry_price:.2f} | ATR stop {risk_pct:.1%} | "
+                                f"Risk budget ₹{risk_budget:.2f} | Lots {lots} x {NIFTY_LOT_SIZE}",
+                                flush=True,
                             )
                         else:
                             skipped_signals += 1
+                            print(
+                                f"Skipped {option_type} {strike_key:g} at {timestamp}: "
+                                "one lot exceeds the 1% risk budget or available capital.",
+                                flush=True,
+                            )
                     else:
                         skipped_signals += 1
                     pending_entry = None
 
-        # Check the initial/trailing stop and 3R target using levels known
-        # before this candle. Then update the peak and trailing level for the
-        # NEXT candle, avoiding same-bar high/low look-ahead.
+        # Test the stop using the level known before this 1-minute candle.
+        # Update high-water mark only after this bar passed the stop test;
+        # a newly raised trailing stop applies from the next minute.
         if position is not None and timestamp >= position["entry_time"]:
-            held_candle = option_data[position["option"]].get((timestamp, position["strike_key"]))
+            held_candle = option_data[position["option"]].get(
+                (timestamp, position["strike_key"])
+            )
             if held_candle is None:
-                # Rolling-option history is ATM-relative. A missing absolute-strike
-                # candle means this trade's stop/target cannot be checked at this minute.
                 position["missing_candle_count"] = position.get("missing_candle_count", 0) + 1
             else:
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
-                exit_result = get_risk_reward_exit(position, held_candle)
+                exit_result = get_stop_exit(position, held_candle)
                 if exit_result is not None:
                     exit_price, exit_reason = exit_result
-                    close_position(timestamp, exit_price, exit_reason, None)
+                    close_position(timestamp, exit_price, exit_reason)
                 else:
                     newly_active = update_trailing_stop(position, held_candle)
                     if newly_active:
                         print(
-                            f"Trailing stop activated for {position['option']} "
+                            f"ATR trailing stop activated for {position['option']} "
                             f"{position['strike']:g} at +{TRAILING_ACTIVATION_R:g}R; "
-                            f"initial trail: ₹{position['trailing_stop']:.2f}"
+                            f"stop ₹{position['trailing_stop']:.2f}",
+                            flush=True,
                         )
 
-        # Queue a new signal as soon as the completed NIFTY candle produces it.
-        # Execution remains at the next available option candle OPEN.
+        # Queue fresh entries only while flat; skip Tuesday expiry signals.
         current_signal = signal_lookup.get(timestamp)
-        if (current_signal is not None and position is None and pending_entry is None
-                and timestamp.time() < LAST_ENTRY_TIME):
-            signal_type = str(current_signal["SIGNAL"])
-            option_type = "CE" if signal_type == "BUY_SIGNAL" else "PE"
-            strike = float(current_signal["SELECTED_STRIKE"])
-            pending_entry = {
-                "signal_time": timestamp,
-                "execution_time": timestamp + pd.Timedelta(minutes=5),
-                "signal_type": signal_type,
-                "option": option_type,
-                "strike_key": round(strike, 2),
-                "session_date": session_date,
-            }
+        if current_signal is not None and timestamp.time() < LAST_ENTRY_TIME:
+            if SKIP_TUESDAY_ENTRIES and timestamp.weekday() == 1:
+                skipped_expiry_signals += 1
+            elif position is None and pending_entry is None:
+                signal_type = str(current_signal["SIGNAL"])
+                option_type = "CE" if signal_type == "BUY_SIGNAL" else "PE"
+                strike = float(current_signal["SELECTED_STRIKE"])
+                pending_entry = {
+                    "signal_time": timestamp,
+                    "execution_time": timestamp + pd.Timedelta(minutes=5),
+                    "signal_type": signal_type,
+                    "option": option_type,
+                    "strike_key": round(strike, 2),
+                    "session_date": session_date,
+                }
 
-    # Close any remaining position at its last available same-contract close.
     if position is not None:
         close_position(
             position["last_candle_time"],
             position["last_candle_close"],
             "DATA END",
-            None,
         )
 
-    return pd.DataFrame(trades), skipped_signals
+    return pd.DataFrame(trades), skipped_signals, skipped_expiry_signals
 
 
-def report(results, skipped_signals):
-    """Print the complete backtest report in the terminal only."""
-    print("\n" + "=" * 90, flush=True)
+def _period_metrics(frame):
+    if frame.empty:
+        return {"trades": 0, "net_pnl": 0.0, "win_rate": 0.0, "profit_factor": 0.0}
+    winners = frame[frame["net_pnl"] > 0]
+    losers = frame[frame["net_pnl"] < 0]
+    gross_profit = float(winners["net_pnl"].sum())
+    gross_loss = abs(float(losers["net_pnl"].sum()))
+    return {
+        "trades": len(frame),
+        "net_pnl": float(frame["net_pnl"].sum()),
+        "win_rate": len(winners) / len(frame) * 100.0,
+        "profit_factor": gross_profit / gross_loss if gross_loss > 0 else np.inf,
+    }
+
+
+def report(results, skipped_signals, skipped_expiry_signals, window_start, window_end):
+    """Print terminal-only performance, cost, trade and half-window reports."""
+    print("\\n" + "=" * 100, flush=True)
     print("NIFTY OPTIONS BACKTEST — FINAL RESULTS", flush=True)
-    print("=" * 90, flush=True)
+    print("=" * 100, flush=True)
 
     if results.empty:
-        print("Completed trades     : 0", flush=True)
-        print(f"Skipped entries      : {skipped_signals}", flush=True)
-        print("Net P&L              : ₹0.00", flush=True)
-        print("\nNo completed trades were generated.", flush=True)
-        print(
-            "Check valid entry signals, option candle coverage, selected strikes, "
-            "capital allocation and lot size.",
-            flush=True,
-        )
+        print(f"Initial capital          : ₹{INITIAL_CAPITAL:,.2f}", flush=True)
+        print("Completed trades         : 0", flush=True)
+        print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
+        print(f"Tuesday signals skipped  : {skipped_expiry_signals}", flush=True)
+        print("Net P&L                  : ₹0.00", flush=True)
+        print("\\nNo completed trades were generated.", flush=True)
         return
 
     total_trades = len(results)
@@ -408,39 +557,63 @@ def report(results, skipped_signals):
     drawdown = (equity / equity.cummax() - 1.0) * 100.0
     max_drawdown = float(drawdown.min())
 
-    avg_winner = float(winners["net_pnl"].mean()) if not winners.empty else 0.0
-    avg_loser = float(losers["net_pnl"].mean()) if not losers.empty else 0.0
-    missing_bars = results.get("missing_candle_count", pd.Series(0, index=results.index)).fillna(0)
-    trades_with_gaps = int((missing_bars > 0).sum())
-    total_missing_bars = int(missing_bars.sum())
+    total_fees = float(results["costs"].sum())
+    total_slippage = float(results["slippage_cost"].sum())
+    fallback_count = int(results["atr_stop_fallback"].fillna(False).astype(bool).sum())
+    trades_with_missing = int((results["missing_candle_count"].fillna(0) > 0).sum())
+    total_missing_bars = int(results["missing_candle_count"].fillna(0).sum())
 
-    print(f"Initial capital      : ₹{INITIAL_CAPITAL:,.2f}", flush=True)
-    print(f"Final capital        : ₹{final_capital:,.2f}", flush=True)
-    print(f"Net P&L              : ₹{net_pnl:,.2f}", flush=True)
-    print(f"Total trades         : {total_trades}", flush=True)
-    print(f"Winning trades       : {len(winners)}", flush=True)
-    print(f"Losing trades        : {len(losers)}", flush=True)
-    print(f"Breakeven trades     : {len(breakeven)}", flush=True)
-    print(f"Win rate             : {win_rate:.2f}%", flush=True)
-    print(f"Profit factor        : {profit_factor:.2f}", flush=True)
-    print(f"Expectancy / trade   : ₹{expectancy:,.2f}", flush=True)
-    print(f"Average winning trade: ₹{avg_winner:,.2f}", flush=True)
-    print(f"Average losing trade : ₹{avg_loser:,.2f}", flush=True)
-    print(f"Maximum drawdown     : {max_drawdown:.2f}%", flush=True)
-    print(f"Skipped entries      : {skipped_signals}", flush=True)
-    print(f"Trades with missing 1m bars: {trades_with_gaps}", flush=True)
-    print(f"Total missing contract bars: {total_missing_bars}", flush=True)
-    if total_missing_bars > 0:
+    print(f"Test window              : {pd.Timestamp(window_start).date()} to {pd.Timestamp(window_end).date()}", flush=True)
+    print(f"Initial capital          : ₹{INITIAL_CAPITAL:,.2f}", flush=True)
+    print(f"Final capital            : ₹{final_capital:,.2f}", flush=True)
+    print(f"Net P&L                  : ₹{net_pnl:,.2f}", flush=True)
+    print(f"Total trades             : {total_trades}", flush=True)
+    print(f"Winning / losing / flat  : {len(winners)} / {len(losers)} / {len(breakeven)}", flush=True)
+    print(f"Win rate                 : {win_rate:.2f}%", flush=True)
+    print(f"Profit factor            : {profit_factor:.2f}", flush=True)
+    print(f"Expectancy per trade     : ₹{expectancy:,.2f}", flush=True)
+    print(f"Maximum drawdown         : {max_drawdown:.2f}%", flush=True)
+    print(f"Modelled slippage        : ₹{total_slippage:,.2f}", flush=True)
+    print(f"Statutory fees/taxes     : ₹{total_fees:,.2f}", flush=True)
+    print(f"Trades with missing 1m bars: {trades_with_missing}", flush=True)
+    print(f"Total missing contract minutes: {total_missing_bars}", flush=True)
+    print(f"ATR fallback to 15% floor: {fallback_count} trades", flush=True)
+    print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
+    print(f"Skipped Tuesday signals  : {skipped_expiry_signals}", flush=True)
+    if total_missing_bars:
         print(
-            "WARNING: Some held-contract minutes are absent. Treat those trades as "
-            "data-incomplete; stop/target checks could not run during the gaps.",
+            "WARNING: Stop management could not be checked during missing held-contract minutes.",
             flush=True,
         )
 
-    print("\nEXIT REASONS", flush=True)
-    print("-" * 90, flush=True)
+    print("\\nEXIT REASONS", flush=True)
+    print("-" * 100, flush=True)
     for reason, count in results["exit_reason"].value_counts().items():
-        print(f"{str(reason):65s} {int(count):>6d}", flush=True)
+        print(f"{str(reason):70s} {int(count):>6d}", flush=True)
+
+    start_ts = pd.Timestamp(window_start).normalize()
+    end_ts = pd.Timestamp(window_end).normalize()
+    midpoint = start_ts + (end_ts - start_ts) / 2
+    entry_dates = pd.to_datetime(results["entry_time"])
+    first_half = results[entry_dates < midpoint]
+    second_half = results[entry_dates >= midpoint]
+
+    first_metrics = _period_metrics(first_half)
+    second_metrics = _period_metrics(second_half)
+    print("\\nFIRST HALF VS SECOND HALF OF TEST WINDOW", flush=True)
+    print(f"Split date: {midpoint.date()}", flush=True)
+    print(
+        f"First half  ({start_ts.date()} to {midpoint.date()}): "
+        f"trades={first_metrics['trades']}, net=₹{first_metrics['net_pnl']:,.2f}, "
+        f"win={first_metrics['win_rate']:.1f}%, PF={first_metrics['profit_factor']:.2f}",
+        flush=True,
+    )
+    print(
+        f"Second half ({midpoint.date()} to {end_ts.date()}): "
+        f"trades={second_metrics['trades']}, net=₹{second_metrics['net_pnl']:,.2f}, "
+        f"win={second_metrics['win_rate']:.1f}%, PF={second_metrics['profit_factor']:.2f}",
+        flush=True,
+    )
 
     trades_view = pd.DataFrame({
         "Trade": range(1, total_trades + 1),
@@ -448,48 +621,62 @@ def report(results, skipped_signals):
         "Side": results["option"].astype(str),
         "Strike": results["strike"],
         "Entry ₹": results["entry_price"],
-        "Peak ₹": results.get("highest_premium", pd.Series(np.nan, index=results.index)),
-        "Trail on": results.get("trailing_active", pd.Series(False, index=results.index)),
-        "Trail SL ₹": results.get("trailing_stop", pd.Series(np.nan, index=results.index)),
-        "Missing 1m bars": results.get("missing_candle_count", pd.Series(0, index=results.index)),
+        "ATR ₹": results["option_atr_1m"],
+        "Stop %": results["risk_pct"] * 100.0,
+        "Peak ₹": results["highest_premium"],
+        "Trail SL ₹": results["trailing_stop"],
+        "Trail on": results["trailing_active"],
         "Exit time": pd.to_datetime(results["exit_time"]).astype(str),
         "Exit ₹": results["exit_price"],
         "Exit reason": results["exit_reason"].astype(str),
+        "Slippage ₹": results["slippage_cost"],
+        "Fees ₹": results["costs"],
         "Net P&L ₹": results["net_pnl"],
-        "Return %": results["net_pnl"] / results["investment"].replace(0, np.nan) * 100.0,
+        "Missing 1m": results["missing_candle_count"],
     })
 
-    for column in ["Entry ₹", "Peak ₹", "Trail SL ₹", "Exit ₹", "Net P&L ₹"]:
+    for column in [
+        "Strike", "Entry ₹", "ATR ₹", "Stop %", "Peak ₹", "Trail SL ₹",
+        "Exit ₹", "Slippage ₹", "Fees ₹", "Net P&L ₹",
+    ]:
         trades_view[column] = pd.to_numeric(trades_view[column], errors="coerce").round(2)
-    trades_view["Return %"] = pd.to_numeric(trades_view["Return %"], errors="coerce").round(2)
-    trades_view["Strike"] = pd.to_numeric(trades_view["Strike"], errors="coerce").round(2)
 
-    print("\nTRADE-BY-TRADE RESULTS", flush=True)
-    print("-" * 90, flush=True)
+    print("\\nTRADE-BY-TRADE RESULTS", flush=True)
+    print("-" * 100, flush=True)
     print(trades_view.to_string(index=False, max_rows=None), flush=True)
-    print("\nEND OF BACKTEST REPORT", flush=True)
+    print("\\nEND OF BACKTEST REPORT", flush=True)
 
 
 def main():
-    print("\n====================================")
-    print("NIFTY 5-MINUTE 100-OTM BACKTEST")
+    print("\\n====================================")
+    print("NIFTY WEEKLY OPTIONS BACKTEST")
     print("====================================")
     print(f"Entry: SuperTrend + EMA 7/21 + HMA {HMA_PERIOD} + MACD + RSI + ADX > {ADX_MINIMUM:g}")
-    print(f"Initial premium stop: -{STOP_LOSS_PCT:.0%} | Fixed target: +{TARGET_PCT:.0%} (1:{RISK_REWARD_RATIO:g})")
-    print(f"Trailing stop: {TRAILING_STOP_PCT:.0%} below peak, armed at +{TRAILING_ACTIVATION_R:g}R; floor = entry premium")
-    print("MACD reversal is not an exit; forced intraday square-off remains enabled.")
-    print("Entry signals: 5-minute NIFTY candles | Entry: next 5-minute option OPEN")
-    print("Stop/target/trailing management: 1-minute candles of the same absolute option strike.")
-    print("Same absolute strike is tracked during each intraday trade.")
-    print("Capital per trade:", CAPITAL_PER_TRADE)
-    print(f"NIFTY lot size: {NIFTY_LOT_SIZE} | New entries before: {LAST_ENTRY_TIME} | Forced square-off: {FORCED_SQUARE_OFF_TIME}")
-    print("Costs: brokerage estimate only; statutory taxes/charges and slippage are not fully modelled.")
+    print("Quiet-day filter: wait for NIFTY session range >= 0.5% of open.")
+    print("Strike: 0.3 x VIX-implied one-day expected move, rounded to strike interval.")
+    print(
+        f"Stop: 1.5 x option 1m ATR, clamped {OPTION_STOP_MIN_PCT:.0%} to {OPTION_STOP_MAX_PCT:.0%}; "
+        f"trailing activates at +{TRAILING_ACTIVATION_R:g}R and uses the same distance."
+    )
+    print("Fixed profit target: OFF — trailing stop manages profitable exits.")
+    print(f"Position sizing: {RISK_PER_TRADE_PCT:.1%} of current capital at stop risk.")
+    print(f"Tuesday entries skipped: {SKIP_TUESDAY_ENTRIES}")
+    print(f"Slippage per side: ₹{SLIPPAGE_PER_SIDE:.2f}; Tuesday: ₹{EXPIRY_DAY_SLIPPAGE_PER_SIDE:.2f}")
+    print("Statutory charges: brokerage, NSE transaction/IPFT, SEBI, STT, stamp duty and GST.")
+    print(f"NIFTY lot size: {NIFTY_LOT_SIZE} | Last entry: {LAST_ENTRY_TIME} | Square-off: {FORCED_SQUARE_OFF_TIME}")
+    print("No live orders are placed.")
 
     signals, indicators, ce, pe = load_inputs()
-    print("\nValid ADX-filtered entry signals:", len(signals))
-    results, skipped = run_backtest(signals, indicators, ce, pe)
-    report(results, skipped)
-    print("\nBACKTEST COMPLETE — no orders were placed.", flush=True)
+    print(f"\\nValid entry signals after quiet-day filter: {len(signals)}", flush=True)
+    results, skipped, skipped_expiry = run_backtest(signals, indicators, ce, pe)
+    report(
+        results,
+        skipped,
+        skipped_expiry,
+        indicators["timestamp"].min(),
+        indicators["timestamp"].max(),
+    )
+    print("\\nBACKTEST COMPLETE — no orders were placed.", flush=True)
 
 
 if __name__ == "__main__":
