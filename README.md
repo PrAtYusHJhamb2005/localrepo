@@ -140,6 +140,6 @@ python strategy_engine.py
 python -u backtest_engine.py
 ```
 
-The report prints net P&L, win rate, profit factor, expectancy, maximum drawdown, charges, slippage, missing 1-minute held-contract bars, expiry-day skipped signals, ATR-unavailable skips, exit reasons, expiry versus non-expiry results, high/normal/low signal-time realised-volatility regime results, first-half versus second-half performance, and trade-by-trade fills. Trade rows include MFE/MAE estimates from 1-minute OHLC; the high/low ordering within an individual minute cannot be reconstructed from OHLC alone.
+The report prints net P&L, win rate, profit factor, expectancy, maximum drawdown, charges, slippage, missing 1-minute held-contract bars, expiry-day skipped signals, ATR-unavailable skips, exit reasons, expiry versus non-expiry results, high/medium/low signal-time realised-volatility regime results, first-half versus second-half performance, and trade-by-trade fills. Trade rows include MFE/MAE estimates from 1-minute OHLC; the high/low ordering within an individual minute cannot be reconstructed from OHLC alone.
 
 This is a historical research/backtest implementation. It does not place live orders or manage live positions. No parameter should be considered validated until the results are checked for complete data coverage and performance in both halves of the test window.
