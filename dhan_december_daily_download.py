@@ -797,6 +797,10 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
         for item in failures:
             print(f"- {item}")
         print("\nDo not start the full download until the failed one-day request is understood.")
+        raise RuntimeError(
+            f"Diagnostic failed for {len(failures)} request(s). "
+            "Resolve the VIX/security-master/strike-offset errors before downloading."
+        )
     else:
         print("All one-day diagnostic requests succeeded. The resumable daily download can proceed.")
 
