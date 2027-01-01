@@ -80,9 +80,15 @@ def prepare(df, name, keep_multiple_strikes=False):
         df = df.sort_values(["timestamp", "strike_key"])
         df = df.drop_duplicates(["timestamp", "strike_key"], keep="last")
 
-        # ATR uses earlier completed 1-minute bars of the same strike/session.
+        # ATR uses only contiguous earlier one-minute bars of the same
+        # absolute strike and session. Any missing minute starts a new segment.
         session_dates = df["timestamp"].dt.date
-        group_keys = [df["strike_key"], session_dates]
+        base_keys = [df["strike_key"], session_dates]
+        minute_delta = df.groupby(base_keys, sort=False)["timestamp"].diff()
+        segment_break = minute_delta.ne(pd.Timedelta(minutes=1)).fillna(True)
+        segment_id = segment_break.groupby(base_keys, sort=False).cumsum()
+        group_keys = [df["strike_key"], session_dates, segment_id]
+
         previous_close = df.groupby(group_keys, sort=False)["close"].shift(1)
         true_range = pd.concat(
             [
@@ -473,6 +479,11 @@ def run_backtest(signals, indicators, ce, pe):
             )
             if held_candle is None:
                 position["missing_candle_count"] = position.get("missing_candle_count", 0) + 1
+                close_position(
+                    position["last_candle_time"],
+                    position["last_candle_close"],
+                    "DATA GAP EXIT (LAST AVAILABLE CLOSE)",
+                )
             else:
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
