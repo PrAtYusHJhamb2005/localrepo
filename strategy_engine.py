@@ -805,12 +805,6 @@ def main():
         vix,
     )
 
-    # Save all candles and indicator conditions.
-    combined.to_csv(
-        ALIGNED_FILE,
-        index=False
-    )
-
     # A directional signal is executable only when its VIX-scaled listed
     # option strike exists in the 5-minute history. Do not write unusable
     # signals to the backtest input; count them separately.
@@ -826,6 +820,12 @@ def main():
     signals = combined[
         combined["SIGNAL"].isin(["BUY_SIGNAL", "SHORT_SIGNAL"])
     ].copy()
+
+    # Save the aligned indicators after invalid strike-based signals are cleared.
+    combined.to_csv(
+        ALIGNED_FILE,
+        index=False
+    )
 
     signals.to_csv(
         SIGNALS_FILE,
