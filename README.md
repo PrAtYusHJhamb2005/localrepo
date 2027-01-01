@@ -32,6 +32,52 @@ python dhan_december_daily_download.py --from-date 2026-10-01 --to-date-exclusiv
 
 The spot and VIX requests are chunked in 60-calendar-day windows. Rolling-options requests are one calendar day each because this Dhan account previously returned DH-905 for seven-day requests. The three-month options pull is a large number of requests; completed checkpoints are reused if the run is interrupted.
 
+## Research variants and expiry sessions
+
+Tuesday NIFTY weekly-expiry sessions are included by default. The known
+holiday-shifted Q4-2026 expiry sessions (19 October, 9 November and 23 November)
+are also treated as expiry sessions. The higher expiry-day slippage assumption
+remains active. These sessions are reported separately; no larger position size
+is applied on expiry days.
+
+Select an experiment through the STRATEGY_EXPERIMENT environment variable:
+
+| Mode | Additional entry condition |
+|---|---|
+| baseline | Existing entry conditions, now including expiry sessions |
+| dmi | CE requires +DI > -DI; PE requires -DI > +DI |
+| atr | 5-minute spot ATR(14) must be at least 1.10x the median of its preceding 20 ATR readings |
+| orb | Close must break the completed first-30-minute opening-range high/low |
+| combined | All three additional conditions |
+
+All features are calculated for diagnostics in every mode; only the selected
+mode's conditions gate entries. ATR expansion uses a shifted prior-ATR median
+to avoid look-ahead. The opening range requires all six 5-minute bars from
+09:15 through 09:40 and can only trigger from 09:45 onward.
+
+Example runs (each run regenerates the signal CSV before backtesting):
+
+```bash
+export STRATEGY_EXPERIMENT=baseline
+python strategy_engine.py && python -u backtest_engine.py
+
+export STRATEGY_EXPERIMENT=dmi
+python strategy_engine.py && python -u backtest_engine.py
+
+export STRATEGY_EXPERIMENT=atr
+python strategy_engine.py && python -u backtest_engine.py
+
+export STRATEGY_EXPERIMENT=orb
+python strategy_engine.py && python -u backtest_engine.py
+
+export STRATEGY_EXPERIMENT=combined
+python strategy_engine.py && python -u backtest_engine.py
+```
+
+Save each terminal report before switching modes because the generated signal
+CSVs are overwritten by the next experiment. Compare all modes on the identical
+market-data window and execution-cost assumptions.
+
 ## Entry conditions
 
 All indicators are evaluated on completed 5-minute NIFTY spot candles.
@@ -69,7 +115,7 @@ This is a volatility-scaled proxy, not an option delta calculation. Delta-based 
 - The stop is checked against each completed 1-minute option candle; the high-water mark is updated after that candle, and the new trailing level applies from the next minute.
 - If a held absolute contract has no 1-minute candle at a timestamp in the backtest timeline, the position is closed conservatively at the last recorded close and labelled `DATA GAP EXIT`. This avoids leaving an open position unmanaged through a missing-price interval.
 - Position risk budget: 1% of current backtest capital. Whole lots are calculated from the estimated loss at the stop, including estimated slippage and charges, and capped by available capital. Signals are skipped if one lot exceeds the risk budget.
-- Fresh entries are skipped on Tuesdays and on known Q4-2026 holiday-adjusted expiry sessions: 19 October, 9 November and 23 November. NSE weekly expiry is Tuesday, but if Tuesday is a trading holiday, expiry moves to the previous trading day. Update `ADDITIONAL_EXPIRY_SKIP_DATES` when backtesting another date range.
+- Tuesday and known Q4-2026 holiday-adjusted expiry sessions are included by default. Their higher ₹1.50 per-option-unit-per-side slippage assumption is retained. The backtest reports expiry and non-expiry performance separately. Update `ADDITIONAL_EXPIRY_SKIP_DATES` when testing another date range, and verify the relevant NSE holiday calendar.
 - One open position at a time; no overnight holding. Forced square-off at/after 15:20 IST.
 
 ## Execution-cost assumptions
@@ -94,6 +140,6 @@ python strategy_engine.py
 python -u backtest_engine.py
 ```
 
-The report prints in the terminal: net P&L, win rate, profit factor, expectancy, maximum drawdown, charges, slippage, missing 1-minute held-contract bars, expiry-day skipped signals, ATR-unavailable skips, exit reasons, trade-by-trade fills and a first-half versus second-half performance split of the selected three-month window.
+The report prints net P&L, win rate, profit factor, expectancy, maximum drawdown, charges, slippage, missing 1-minute held-contract bars, expiry-day skipped signals, ATR-unavailable skips, exit reasons, expiry versus non-expiry results, high/normal/low signal-time realised-volatility regime results, first-half versus second-half performance, and trade-by-trade fills. Trade rows include MFE/MAE estimates from 1-minute OHLC; the high/low ordering within an individual minute cannot be reconstructed from OHLC alone.
 
 This is a historical research/backtest implementation. It does not place live orders or manage live positions. No parameter should be considered validated until the results are checked for complete data coverage and performance in both halves of the test window.
