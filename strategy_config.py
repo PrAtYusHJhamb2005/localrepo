@@ -4,6 +4,8 @@ Signals use completed 5-minute NIFTY spot candles. Option entry and exit
 management use the selected absolute contract's 1-minute candles.
 """
 
+import os
+
 STRATEGY_ID = "NIFTY_5M_VIX_ATR_RISK"
 HMA_PERIOD = 55
 NIFTY_STRIKE_STEP = 50
@@ -11,6 +13,29 @@ NIFTY_STRIKE_STEP = 50
 # Entry trend-strength and volatility-regime filters.
 ADX_MINIMUM = 20.0
 QUIET_DAY_RANGE_MIN_PCT = 0.005  # Wait until cumulative session high-low >= 0.5% of session open.
+
+# Research mode: baseline, dmi, atr, orb, or combined.
+# Each mode is compared against the same base strategy and execution model.
+STRATEGY_EXPERIMENT = os.getenv("STRATEGY_EXPERIMENT", "baseline").strip().lower()
+VALID_EXPERIMENTS = {"baseline", "dmi", "atr", "orb", "combined"}
+if STRATEGY_EXPERIMENT not in VALID_EXPERIMENTS:
+    raise ValueError(
+        f"Unknown STRATEGY_EXPERIMENT={STRATEGY_EXPERIMENT!r}. "
+        f"Choose one of: {', '.join(sorted(VALID_EXPERIMENTS))}."
+    )
+USE_DMI_CONFIRMATION = STRATEGY_EXPERIMENT in {"dmi", "combined"}
+USE_ATR_EXPANSION_FILTER = STRATEGY_EXPERIMENT in {"atr", "combined"}
+USE_OPENING_RANGE_BREAKOUT = STRATEGY_EXPERIMENT in {"orb", "combined"}
+
+# NIFTY 5-minute realised-volatility expansion: ATR(14) versus the median
+# of the preceding 20 ATR readings (the reference is shifted to avoid look-ahead).
+SPOT_ATR_PERIOD = 14
+ATR_EXPANSION_LOOKBACK = 20
+ATR_EXPANSION_MIN_RATIO = 1.10
+HIGH_VOLATILITY_ATR_RATIO = 1.20
+
+# Opening range: first 30 minutes, using the six 5-minute bars beginning 09:15.
+OPENING_RANGE_MINUTES = 30
 
 # India VIX expected-move strike selection.
 VIX_EXPECTED_MOVE_FRACTION = 0.30
@@ -30,10 +55,11 @@ FIXED_PROFIT_TARGET_PCT = 1.00  # Optional +100% target if the switch above is e
 # Risk-based position sizing.
 RISK_PER_TRADE_PCT = 0.01  # Risk 1% of current backtest capital per trade.
 
-# Expiry-day policy. NIFTY weekly expiry is Tuesday; skip fresh entries that day.
-SKIP_TUESDAY_ENTRIES = True
-# Q4 2026 Tuesday exchange holidays; weekly expiry moves to the previous session.
-# Update this list from the relevant NSE holiday calendar when testing another period.
+# Expiry-day policy. Tuesday and the known Q4-2026 holiday-adjusted expiry sessions
+# are included in the research runs. Keep the higher expiry-day slippage assumption.
+SKIP_TUESDAY_ENTRIES = False
+# Holiday-adjusted expiry dates in the tested Q4-2026 calendar (Tuesday was a holiday).
+# Update this list from the relevant NSE holiday calendar for other test windows.
 ADDITIONAL_EXPIRY_SKIP_DATES = (
     "2026-10-19",  # 20-Oct-2026 Tuesday holiday
     "2026-11-09",  # 10-Nov-2026 Tuesday holiday
