@@ -293,9 +293,11 @@ def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
 
 
 def run_backtest(signals, indicators, ce, pe):
+    # prepare() already returns RangeIndex frames; retain them without copying
+    # the full one-minute histories a second time.
     option_frames = {
-        "CE": ce.reset_index(drop=True),
-        "PE": pe.reset_index(drop=True),
+        "CE": ce,
+        "PE": pe,
     }
     option_indices = {
         side: build_contract_lookup(frame)
