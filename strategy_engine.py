@@ -5,7 +5,7 @@ from pathlib import Path
 
 from strategy_config import (
     OTM_POINTS, HMA_PERIOD, NIFTY_STRIKE_STEP, ADX_MINIMUM,
-    EXIT_ON_MACD_REVERSAL, EXIT_ON_SUPERTREND_REVERSAL, VOLUME_AVG_PERIOD,
+    VOLUME_AVG_PERIOD,
 )
 
 # =====================================================
@@ -35,9 +35,8 @@ ADX_SMOOTHING = 14
 RSI_BULLISH = 50
 RSI_BEARISH = 50
 
-SPOT_FILE = DATA_DIR / "NIFTY_SPOT_5MIN.csv"
-CE_FILE = DATA_DIR / "NIFTY_OTM_CE_5MIN.csv"
-PE_FILE = DATA_DIR / "NIFTY_OTM_PE_5MIN.csv"
+SPOT_FILE = DATA_DIR / "NIFTY_SPOT_1MIN_RAW.csv"
+OPTION_RAW_FILE = DATA_DIR / "NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv"
 
 ALIGNED_FILE = DATA_DIR / "NIFTY_ALIGNED_INDICATORS.csv"
 SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
@@ -49,12 +48,12 @@ SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
 
 def load_data(file_path, name, keep_multiple_strikes=False):
 
-    if not file_path.exists():
-        raise FileNotFoundError(
-            f"Missing file: {file_path}"
-        )
-
-    df = pd.read_csv(file_path)
+    if isinstance(file_path, pd.DataFrame):
+        df = file_path.copy()
+    else:
+        if not file_path.exists():
+            raise FileNotFoundError(f"Missing file: {file_path}")
+        df = pd.read_csv(file_path)
 
     if "datetime" in df.columns:
         df["datetime"] = pd.to_datetime(
@@ -745,7 +744,7 @@ def align_options(spot, ce, pe):
 def main():
 
     print("\n========================================")
-    print("NIFTY SUPERTREND + EMA STRATEGY")
+    print("NIFTY 1-MINUTE SUPERTREND + EMA STRATEGY")
     print("========================================")
 
     print("\nINDICATOR SETTINGS")
@@ -756,11 +755,10 @@ def main():
     print(f"ADX: {ADX_PERIOD}, {ADX_SMOOTHING} | Entry filter: ADX > {ADX_MINIMUM:g}")
     print(f"HMA: {HMA_PERIOD} (close above for CE, below for PE)")
     print(f"Option selection: {OTM_POINTS} points OTM (CE/PE)")
-    print("Entry volume filter: selected option 5m volume > previous 20 same-strike 5m bars average.")
-    print("Exit management: MACD reversal on the held option 1-minute chart only.")
-    print(f"MACD reversal exit: {EXIT_ON_MACD_REVERSAL}")
-    print(f"Supertrend reversal exit: {EXIT_ON_SUPERTREND_REVERSAL}")
-    print("Exit execution: next available option candle OPEN")
+    print("Signal timeframe: 1-minute NIFTY spot candles.")
+    print("Entry volume filter: selected option 1m volume > previous 20 same-strike 1m bars average.")
+    print("Execution/management timeframe: held option 1-minute candles.")
+    print("Exit: fixed 20% premium stop-loss / 100% premium target (1:5).")
 
     print("\nLoading datasets...")
 
@@ -769,15 +767,29 @@ def main():
         "NIFTY SPOT"
     )
 
+    if not OPTION_RAW_FILE.exists():
+        raise FileNotFoundError(
+            f"Missing file: {OPTION_RAW_FILE}. Run dhan_december_daily_download.py first."
+        )
+
+    option_raw = pd.read_csv(OPTION_RAW_FILE)
+    if "option_type" not in option_raw.columns:
+        raise ValueError("Raw option history must contain an option_type column.")
+
+    option_raw["option_type"] = (
+        option_raw["option_type"].astype(str).str.upper().str.strip()
+    )
+    ce_raw = option_raw[option_raw["option_type"].isin(["CE", "CALL"])].copy()
+    pe_raw = option_raw[option_raw["option_type"].isin(["PE", "PUT"])].copy()
+
     ce = load_data(
-        CE_FILE,
-        "OTM CE",
+        ce_raw,
+        "1-MINUTE CE",
         keep_multiple_strikes=True
     )
-
     pe = load_data(
-        PE_FILE,
-        "OTM PE",
+        pe_raw,
+        "1-MINUTE PE",
         keep_multiple_strikes=True
     )
 
