@@ -4,12 +4,15 @@ import numpy as np
 import pandas as pd
 
 from strategy_config import USE_FIXED_PROFIT_TARGET
+from strategy_engine import calculate_atr_expansion, calculate_opening_range_features
 from backtest_engine import (
     get_volatility_stop_pct,
     get_stop_exit,
     update_trailing_stop,
     prepare,
     build_contract_lookup,
+    is_expiry_session,
+    classify_volatility_regime,
 )
 
 
@@ -121,6 +124,67 @@ class TestOptionAtrGaps(unittest.TestCase):
         after_gap = prepared[prepared["timestamp"] >= pd.Timestamp("2026-10-01 09:30:00")]
         self.assertTrue(after_gap["OPTION_ATR_1M"].iloc[:5].isna().all())
         self.assertTrue(pd.notna(after_gap["OPTION_ATR_1M"].iloc[5]))
+
+
+
+class TestResearchFeatures(unittest.TestCase):
+    def test_atr_expansion_ratio_is_calculated_without_lookahead(self):
+        times = pd.date_range("2026-10-01 09:15:00", periods=60, freq="5min")
+        close = np.linspace(25000.0, 25060.0, len(times))
+        frame = pd.DataFrame({
+            "datetime": times,
+            "high": close + 10.0,
+            "low": close - 10.0,
+            "close": close,
+        })
+        features = calculate_atr_expansion(frame)
+        valid = features["ATR_EXPANSION_RATIO"].dropna()
+        self.assertFalse(valid.empty)
+        self.assertTrue(np.isfinite(valid.to_numpy()).all())
+        # The reference is only populated after the ATR warm-up plus 20 prior ATRs.
+        self.assertTrue(features["ATR_EXPANSION_REFERENCE"].first_valid_index() >= 34)
+
+    def test_opening_range_breakout_only_after_full_30_minutes(self):
+        times = pd.date_range("2026-10-01 09:15:00", periods=8, freq="5min")
+        frame = pd.DataFrame({
+            "datetime": times,
+            "high": [101.0] * 6 + [103.0, 104.0],
+            "low": [99.0] * 6 + [100.0, 101.0],
+            "close": [100.0] * 6 + [102.0, 103.0],
+        })
+        features = calculate_opening_range_features(frame)
+        self.assertFalse(bool(features["OPENING_RANGE_READY"].iloc[5]))
+        self.assertTrue(bool(features["OPENING_RANGE_READY"].iloc[6]))
+        self.assertTrue(bool(features["OPENING_RANGE_BREAKOUT_BULLISH"].iloc[6]))
+
+    def test_opening_range_requires_all_six_initial_bars(self):
+        times = pd.date_range("2026-10-01 09:15:00", periods=8, freq="5min")
+        keep = [0, 1, 3, 4, 5, 6, 7]
+        frame = pd.DataFrame({
+            "datetime": times[keep],
+            "high": [101.0] * len(keep),
+            "low": [99.0] * len(keep),
+            "close": [100.0] * len(keep),
+        })
+        features = calculate_opening_range_features(frame)
+        self.assertFalse(bool(features["OPENING_RANGE_READY"].iloc[-1]))
+
+
+class TestExpiryAndVolatilityLabels(unittest.TestCase):
+    def test_tuesday_is_expiry_session(self):
+        self.assertTrue(is_expiry_session(pd.Timestamp("2026-10-06")))
+
+    def test_holiday_shifted_monday_is_expiry_session(self):
+        self.assertTrue(is_expiry_session(pd.Timestamp("2026-10-19")))
+
+    def test_regular_wednesday_is_not_expiry_session(self):
+        self.assertFalse(is_expiry_session(pd.Timestamp("2026-10-07")))
+
+    def test_volatility_regime_classification(self):
+        self.assertEqual(classify_volatility_regime(np.nan), "UNKNOWN")
+        self.assertEqual(classify_volatility_regime(0.90), "LOW")
+        self.assertEqual(classify_volatility_regime(1.05), "NORMAL")
+        self.assertEqual(classify_volatility_regime(1.25), "HIGH")
 
 
 if __name__ == "__main__":
