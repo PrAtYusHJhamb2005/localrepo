@@ -26,6 +26,7 @@ OPTION_STOP_MAX_PCT = 0.30
 TRAILING_ACTIVATION_R = 1.0
 # Trailing distance uses the same ATR-derived percentage as the initial stop.
 USE_FIXED_PROFIT_TARGET = False
+FIXED_PROFIT_TARGET_PCT = 1.00  # Optional +100% target if the switch above is enabled.
 
 # Risk-based position sizing.
 RISK_PER_TRADE_PCT = 0.01  # Risk 1% of current backtest capital per trade.
