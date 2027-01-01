@@ -304,6 +304,7 @@ def run_backtest(signals, indicators, ce, pe):
     skipped_signals = 0
     skipped_expiry_signals = 0
     skipped_no_atr = 0
+    skipped_entry_candle = 0
 
     def close_position(exit_time, market_exit_price, exit_reason):
         nonlocal capital, position
@@ -383,7 +384,19 @@ def run_backtest(signals, indicators, ce, pe):
         # Wait 5 minutes, then enter at the first available 1-minute option OPEN.
         if position is None and pending_entry is not None:
             if (
-                timestamp >= pending_entry["execution_time"]
+                timestamp > pending_entry["execution_time"]
+                and session_date == pending_entry["session_date"]
+            ):
+                skipped_signals += 1
+                skipped_entry_candle += 1
+                print(
+                    f"Skipped pending entry at {pending_entry['execution_time']}: "
+                    "next 5-minute option open was unavailable.",
+                    flush=True,
+                )
+                pending_entry = None
+            elif (
+                timestamp == pending_entry["execution_time"]
                 and session_date == pending_entry["session_date"]
             ):
                 option_type = pending_entry["option"]
@@ -469,6 +482,15 @@ def run_backtest(signals, indicators, ce, pe):
                     else:
                         skipped_signals += 1
                     pending_entry = None
+                else:
+                    skipped_signals += 1
+                    skipped_entry_candle += 1
+                    pending_entry = None
+                    print(
+                        f"Skipped {option_type} {strike_key:g} at {timestamp}: "
+                        "no 1-minute option candle at the scheduled entry open.",
+                        flush=True,
+                    )
 
         # Test the stop using the level known before this 1-minute candle.
         # Update high-water mark only after this bar passed the stop test;
@@ -530,7 +552,7 @@ def run_backtest(signals, indicators, ce, pe):
             "DATA END",
         )
 
-    return pd.DataFrame(trades), skipped_signals, skipped_expiry_signals, skipped_no_atr
+    return pd.DataFrame(trades), skipped_signals, skipped_expiry_signals, skipped_no_atr, skipped_entry_candle
 
 
 def _period_metrics(frame):
@@ -548,7 +570,7 @@ def _period_metrics(frame):
     }
 
 
-def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, window_start, window_end):
+def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, skipped_entry_candle, window_start, window_end):
     """Print terminal-only performance, cost, trade and half-window reports."""
     print("\n" + "=" * 100, flush=True)
     print("NIFTY OPTIONS BACKTEST — FINAL RESULTS", flush=True)
@@ -560,6 +582,7 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, win
         print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
         print(f"Expiry signals skipped   : {skipped_expiry_signals}", flush=True)
         print(f"Skipped: ATR unavailable : {skipped_no_atr}", flush=True)
+        print(f"Skipped: entry bar absent: {skipped_entry_candle}", flush=True)
         print("Net P&L                  : ₹0.00", flush=True)
         print("\nNo completed trades were generated.", flush=True)
         return
@@ -607,6 +630,7 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, win
     print(f"Skipped entries          : {skipped_signals}", flush=True)
     print(f"Skipped expiry signals   : {skipped_expiry_signals}", flush=True)
     print(f"Skipped: ATR unavailable : {skipped_no_atr}", flush=True)
+    print(f"Skipped: entry bar absent: {skipped_entry_candle}", flush=True)
     if total_missing_bars:
         print(
             "WARNING: Stop management could not be checked during missing held-contract minutes.",
@@ -701,12 +725,13 @@ def main():
 
     signals, indicators, ce, pe = load_inputs()
     print(f"\nValid entry signals after quiet-day filter: {len(signals)}", flush=True)
-    results, skipped, skipped_expiry, skipped_no_atr = run_backtest(signals, indicators, ce, pe)
+    results, skipped, skipped_expiry, skipped_no_atr, skipped_entry_candle = run_backtest(signals, indicators, ce, pe)
     report(
         results,
         skipped,
         skipped_expiry,
         skipped_no_atr,
+        skipped_entry_candle,
         indicators["timestamp"].min(),
         indicators["timestamp"].max(),
     )
