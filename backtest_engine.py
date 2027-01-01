@@ -92,9 +92,10 @@ def prepare(df, name, keep_multiple_strikes=False):
         df["OPTION_ATR_1M"] = true_range.groupby(
             group_keys, sort=False
         ).transform(
-            lambda values: values.rolling(
-                OPTION_ATR_PERIOD,
+            lambda values: values.ewm(
+                alpha=1.0 / OPTION_ATR_PERIOD,
                 min_periods=OPTION_ATR_MIN_PERIODS,
+                adjust=False,
             ).mean().shift(1)
         )
     else:
@@ -104,39 +105,6 @@ def prepare(df, name, keep_multiple_strikes=False):
     if not df.empty:
         print(f"{name}: {len(df):,} candles | {df['timestamp'].min()} to {df['timestamp'].max()}")
     return df
-
-def prepare(df, name, keep_multiple_strikes=False):
-    df = df.copy()
-    if "datetime" not in df.columns:
-        raise ValueError(f"{name}: datetime column missing.")
-    df["timestamp"] = pd.to_datetime(df["datetime"], errors="coerce")
-    df = df.dropna(subset=["timestamp"])
-    # Restrict data to the NSE regular session; prevent invalid 15:30+ rows
-    # (for example 15:40) from becoming entries or exit prices.
-    session_times = df["timestamp"].dt.time
-    df = df[session_times.between(pd.Timestamp("09:15:00").time(), pd.Timestamp("15:25:00").time())].copy()
-    for col in ["open", "high", "low", "close"]:
-        if col not in df.columns:
-            raise ValueError(f"{name}: required column '{col}' missing.")
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["open", "high", "low", "close"])
-
-    if keep_multiple_strikes:
-        if "strike" not in df.columns:
-            raise ValueError(f"{name}: strike column missing; needed to track the same option contract.")
-        df["strike"] = pd.to_numeric(df["strike"], errors="coerce")
-        df = df.dropna(subset=["strike"])
-        df["strike_key"] = df["strike"].round(2)
-        df = df.sort_values(["timestamp", "strike_key"])
-        df = df.drop_duplicates(["timestamp", "strike_key"], keep="last")
-    else:
-        df = df.sort_values("timestamp").drop_duplicates("timestamp", keep="last")
-
-    df = df.reset_index(drop=True)
-    if not df.empty:
-        print(f"{name}: {len(df)} candles | {df['timestamp'].min()} to {df['timestamp'].max()}")
-    return df
-
 
 def load_inputs():
     for file in [ALIGNED_FILE, SIGNALS_FILE, OPTION_1M_FILE]:
@@ -398,8 +366,16 @@ def run_backtest(signals, indicators, ce, pe):
                         risk_pct, atr_available = get_volatility_stop_pct(entry_price, entry_row)
 
                         risk_budget = max(0.0, float(capital)) * RISK_PER_TRADE_PCT
-                        stop_risk_per_unit = entry_price * risk_pct + (2.0 * entry_slippage)
-                        risk_per_lot = stop_risk_per_unit * NIFTY_LOT_SIZE
+                        estimated_stop_market = entry_price * (1.0 - risk_pct)
+                        estimated_stop_fill = max(0.0, estimated_stop_market - entry_slippage)
+                        estimated_stop_charges = calculate_statutory_charges(
+                            entry_price, estimated_stop_fill, NIFTY_LOT_SIZE
+                        )["total_charges"]
+                        stop_risk_per_lot = (
+                            (entry_price - estimated_stop_fill) * NIFTY_LOT_SIZE
+                            + estimated_stop_charges
+                        )
+                        risk_per_lot = stop_risk_per_lot
                         lots_by_risk = int(risk_budget // risk_per_lot) if risk_per_lot > 0 else 0
                         lot_premium = entry_price * NIFTY_LOT_SIZE
                         lots_by_capital = int(max(0.0, capital) // lot_premium) if lot_premium > 0 else 0
@@ -623,6 +599,8 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
         "Entry ₹": results["entry_price"],
         "ATR ₹": results["option_atr_1m"],
         "Stop %": results["risk_pct"] * 100.0,
+        "Risk budget ₹": results["risk_budget"],
+        "Risk per lot ₹": results["risk_per_lot"],
         "Peak ₹": results["highest_premium"],
         "Trail SL ₹": results["trailing_stop"],
         "Trail on": results["trailing_active"],
@@ -637,7 +615,7 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
 
     for column in [
         "Strike", "Entry ₹", "ATR ₹", "Stop %", "Peak ₹", "Trail SL ₹",
-        "Exit ₹", "Slippage ₹", "Fees ₹", "Net P&L ₹",
+        "Exit ₹", "Risk budget ₹", "Risk per lot ₹", "Slippage ₹", "Fees ₹", "Net P&L ₹",
     ]:
         trades_view[column] = pd.to_numeric(trades_view[column], errors="coerce").round(2)
 
