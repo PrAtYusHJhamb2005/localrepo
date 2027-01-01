@@ -1,7 +1,7 @@
-"""Backtest 1-minute NIFTY signals with 1-minute option execution and a 1:5 bracket.
+"""Backtest 5-minute NIFTY signals with 5-minute option execution and a 1:3 bracket.
 
-No live orders are placed. Stop/target collisions inside the same minute are
-resolved conservatively by assuming the stop was hit first.
+No live orders are placed. Stop/target collisions inside the same 5-minute bar
+are resolved conservatively by assuming the stop was hit first.
 """
 
 import numpy as np
@@ -12,6 +12,7 @@ from strategy_config import (
     STOP_LOSS_PCT,
     TAKE_PROFIT_PCT,
     RISK_REWARD_RATIO,
+    CANDLE_TIMEFRAME_MINUTES,
     NIFTY_LOT_SIZE,
     INITIAL_CAPITAL,
     CAPITAL_PER_TRADE,
@@ -34,7 +35,8 @@ DATA_DIR = BASE_DIR / "historical_data"
 
 ALIGNED_FILE = DATA_DIR / "NIFTY_ALIGNED_INDICATORS.csv"
 SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
-OPTION_1M_FILE = DATA_DIR / "NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv"
+OPTION_CE_5M_FILE = DATA_DIR / "NIFTY_OTM_CE_5MIN.csv"
+OPTION_PE_5M_FILE = DATA_DIR / "NIFTY_OTM_PE_5MIN.csv"
 
 LAST_ENTRY_TIME = pd.Timestamp(f"{CONFIG_LAST_ENTRY_TIME}:00").time()
 FORCED_SQUARE_OFF_TIME = pd.Timestamp(f"{CONFIG_FORCED_SQUARE_OFF_TIME}:00").time()
@@ -91,8 +93,8 @@ def prepare(df, name, keep_multiple_strikes=False):
 def resolve_bracket_exit(candle, stop_price, target_price):
     """Return (market exit price, reason) for a long option premium position.
 
-    The stop is checked before the target when both are touched in one candle.
-    OHLC data cannot reveal the intraminute path, so stop-first is conservative.
+    The stop is checked before the target when both are touched in one 5-minute bar.
+    OHLC data cannot reveal the intrabar path, so stop-first is conservative.
     A gap through either level is filled at the candle OPEN.
     """
     open_price = float(candle["open"])
@@ -102,24 +104,24 @@ def resolve_bracket_exit(candle, stop_price, target_price):
     if open_price <= stop_price:
         return open_price, "STOP LOSS (1R)"
     if open_price >= target_price:
-        return open_price, "TAKE PROFIT (5R)"
+        return open_price, "TAKE PROFIT (3R)"
     if low_price <= stop_price:
         return float(stop_price), "STOP LOSS (1R)"
     if high_price >= target_price:
-        return float(target_price), "TAKE PROFIT (5R)"
+        return float(target_price), "TAKE PROFIT (3R)"
     return None
 
 
 def load_inputs():
-    for path in [ALIGNED_FILE, SIGNALS_FILE, OPTION_1M_FILE]:
+    for path in [ALIGNED_FILE, SIGNALS_FILE, OPTION_CE_5M_FILE, OPTION_PE_5M_FILE]:
         if not path.exists():
             raise FileNotFoundError(
                 f"Missing file: {path}. Run dhan_december_daily_download.py "
                 "and strategy_engine.py first."
             )
 
-    indicators = prepare(pd.read_csv(ALIGNED_FILE), "1-MINUTE NIFTY INDICATORS")
-    signals = prepare(pd.read_csv(SIGNALS_FILE), "VOLUME-QUALIFIED 1-MINUTE SIGNALS")
+    indicators = prepare(pd.read_csv(ALIGNED_FILE), "5-MINUTE NIFTY INDICATORS")
+    signals = prepare(pd.read_csv(SIGNALS_FILE), "VOLUME-QUALIFIED 5-MINUTE SIGNALS")
 
     required_signal_columns = {
         "SIGNAL",
@@ -135,25 +137,23 @@ def load_inputs():
             + ". Re-run strategy_engine.py."
         )
 
-    raw = pd.read_csv(OPTION_1M_FILE)
+    ce_raw = pd.read_csv(OPTION_CE_5M_FILE)
+    pe_raw = pd.read_csv(OPTION_PE_5M_FILE)
     required_option_columns = {
-        "datetime", "option_type", "strike", "open", "high", "low", "close"
+        "datetime", "strike", "open", "high", "low", "close", "volume"
     }
-    missing_options = required_option_columns - set(raw.columns)
-    if missing_options:
-        raise ValueError(
-            "Raw one-minute option history is missing columns: "
-            + ", ".join(sorted(missing_options))
-        )
-
-    raw["option_type"] = raw["option_type"].astype(str).str.upper().str.strip()
-    ce_raw = raw[raw["option_type"].isin(["CE", "CALL"])].copy()
-    pe_raw = raw[raw["option_type"].isin(["PE", "PUT"])].copy()
+    for label, option_frame in (("CE", ce_raw), ("PE", pe_raw)):
+        missing_options = required_option_columns - set(option_frame.columns)
+        if missing_options:
+            raise ValueError(
+                f"{label} five-minute option history is missing columns: "
+                + ", ".join(sorted(missing_options))
+            )
     if ce_raw.empty or pe_raw.empty:
-        raise ValueError("Raw one-minute options file must contain CALL/CE and PUT/PE rows.")
+        raise ValueError("Both CE and PE five-minute option files must contain rows.")
 
-    ce = prepare(ce_raw, "1-MINUTE CE HISTORY", keep_multiple_strikes=True)
-    pe = prepare(pe_raw, "1-MINUTE PE HISTORY", keep_multiple_strikes=True)
+    ce = prepare(ce_raw, "5-MINUTE CE HISTORY", keep_multiple_strikes=True)
+    pe = prepare(pe_raw, "5-MINUTE PE HISTORY", keep_multiple_strikes=True)
 
     signals = signals[signals["SIGNAL"].isin(["BUY_SIGNAL", "SHORT_SIGNAL"])].copy()
     signals["SELECTED_STRIKE"] = pd.to_numeric(
@@ -163,7 +163,7 @@ def load_inputs():
     signals["SELECTED_STRIKE"] = signals["SELECTED_STRIKE"].round(2)
 
     print(
-        f"Option execution/SL/target data: 1-minute | CE rows: {len(ce):,} | "
+        f"Option entry/SL/target data: {CANDLE_TIMEFRAME_MINUTES}-minute | CE rows: {len(ce):,} | "
         f"PE rows: {len(pe):,}",
         flush=True,
     )
@@ -172,6 +172,11 @@ def load_inputs():
 
 def build_timestamp_lookup(frame):
     return {row["timestamp"]: row for _, row in frame.iterrows()}
+
+
+def next_candle_time(signal_timestamp):
+    """Return the next execution boundary after a completed signal candle."""
+    return pd.Timestamp(signal_timestamp) + pd.Timedelta(minutes=CANDLE_TIMEFRAME_MINUTES)
 
 
 def build_contract_lookup(frame):
@@ -408,7 +413,7 @@ def run_backtest(signals, indicators, ce, pe):
             strike = float(current_signal["SELECTED_STRIKE"])
             pending_entry = {
                 "signal_time": timestamp,
-                "execution_time": timestamp + pd.Timedelta(minutes=1),
+                "execution_time": next_candle_time(timestamp),
                 "signal_type": signal_type,
                 "option": side,
                 "strike_key": round(strike, 2),
@@ -444,7 +449,7 @@ def period_metrics(frame):
 
 def report(results, skipped_signals, skipped_entry_candle, skipped_capital, window_start, window_end):
     print("\n" + "=" * 100, flush=True)
-    print("NIFTY OPTIONS BACKTEST — 1M INDICATORS / 1M OPTION / 1:5 RR", flush=True)
+    print("NIFTY OPTIONS BACKTEST — 5M INDICATORS / 5M OPTION / 1:3 RR", flush=True)
     print("=" * 100, flush=True)
 
     if results.empty:
@@ -530,25 +535,25 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
         view[column] = pd.to_numeric(view[column], errors="coerce").round(2)
     print("\nTRADE-BY-TRADE RESULTS", flush=True)
     print(view.to_string(index=False, max_rows=None), flush=True)
-    print("\nNo fixed stop-loss, profit target, trailing stop, or RR ratio was used.", flush=True)
+    print(f"Bracket used: {STOP_LOSS_PCT:.0%} stop / {TAKE_PROFIT_PCT:.0%} target (1:{RISK_REWARD_RATIO:.0f}), monitored on 5-minute option bars.", flush=True)
 
 
 def main():
     print("\n==============================================")
-    print("NIFTY 1-MINUTE 100-OTM OPTIONS STRATEGY")
+    print("NIFTY 5-MINUTE 100-OTM OPTIONS STRATEGY")
     print("==============================================")
     print("Entry: SuperTrend 10,2 + EMA 7/21 + HMA 55 + MACD + RSI + ADX > 20")
-    print("Indicator timeframe: completed 1-minute NIFTY spot candles.")
+    print("Indicator timeframe: completed 5-minute NIFTY spot candles.")
     print(
-        f"Volume gate: selected 100-OTM option 1m volume > previous "
-        f"{20}-bar same-strike average"
+        f"Volume gate: selected 100-OTM option 5m volume > previous "
+        f"{20}-bar same-strike 5m average"
     )
-    print("Execution timeframe: held absolute option contract's 1-minute OHLC.")
+    print("Entry and exit execution: held absolute option contract 5-minute OHLC.")
     print(
         f"Exit: {STOP_LOSS_PCT:.0%} premium stop / {TAKE_PROFIT_PCT:.0%} premium target "
         f"(1:{RISK_REWARD_RATIO:.0f} risk/reward)."
     )
-    print("If stop and target both touch in one minute, stop is assumed first.")
+    print("If stop and target both touch in one 5-minute candle, stop is assumed first.")
     print(f"Capital per trade: ₹{CAPITAL_PER_TRADE:,.0f} | Lot size: {NIFTY_LOT_SIZE}")
     print(f"Slippage: ₹{SLIPPAGE_PER_SIDE:.2f}/unit/side; expiry session: ₹{EXPIRY_DAY_SLIPPAGE_PER_SIDE:.2f}")
     print("Statutory costs: brokerage, NSE txn/IPFT, SEBI, STT, stamp duty and GST.")

@@ -5,7 +5,8 @@ from pathlib import Path
 
 from strategy_config import (
     OTM_POINTS, HMA_PERIOD, NIFTY_STRIKE_STEP, ADX_MINIMUM,
-    VOLUME_AVG_PERIOD,
+    VOLUME_AVG_PERIOD, CANDLE_TIMEFRAME_MINUTES,
+    STOP_LOSS_PCT, TAKE_PROFIT_PCT, RISK_REWARD_RATIO,
 )
 
 # =====================================================
@@ -35,8 +36,9 @@ ADX_SMOOTHING = 14
 RSI_BULLISH = 50
 RSI_BEARISH = 50
 
-SPOT_FILE = DATA_DIR / "NIFTY_SPOT_1MIN_RAW.csv"
-OPTION_RAW_FILE = DATA_DIR / "NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv"
+SPOT_FILE = DATA_DIR / "NIFTY_SPOT_5MIN.csv"
+CE_FILE = DATA_DIR / "NIFTY_OTM_CE_5MIN.csv"
+PE_FILE = DATA_DIR / "NIFTY_OTM_PE_5MIN.csv"
 
 ALIGNED_FILE = DATA_DIR / "NIFTY_ALIGNED_INDICATORS.csv"
 SIGNALS_FILE = DATA_DIR / "NIFTY_STRATEGY_SIGNALS.csv"
@@ -744,7 +746,7 @@ def align_options(spot, ce, pe):
 def main():
 
     print("\n========================================")
-    print("NIFTY 1-MINUTE SUPERTREND + EMA STRATEGY")
+    print("NIFTY 5-MINUTE SUPERTREND + EMA STRATEGY")
     print("========================================")
 
     print("\nINDICATOR SETTINGS")
@@ -755,10 +757,10 @@ def main():
     print(f"ADX: {ADX_PERIOD}, {ADX_SMOOTHING} | Entry filter: ADX > {ADX_MINIMUM:g}")
     print(f"HMA: {HMA_PERIOD} (close above for CE, below for PE)")
     print(f"Option selection: {OTM_POINTS} points OTM (CE/PE)")
-    print("Signal timeframe: 1-minute NIFTY spot candles.")
-    print("Entry volume filter: selected option 1m volume > previous 20 same-strike 1m bars average.")
-    print("Execution/management timeframe: held option 1-minute candles.")
-    print("Exit: fixed 20% premium stop-loss / 100% premium target (1:5).")
+    print(f"Signal timeframe: completed {CANDLE_TIMEFRAME_MINUTES}-minute NIFTY spot candles.")
+    print(f"Entry volume filter: selected option {CANDLE_TIMEFRAME_MINUTES}m volume > previous {VOLUME_AVG_PERIOD} same-strike {CANDLE_TIMEFRAME_MINUTES}m bars average.")
+    print(f"Entry and exit execution timeframe: held option {CANDLE_TIMEFRAME_MINUTES}-minute candles.")
+    print(f"Exit: fixed {STOP_LOSS_PCT:.0%} premium stop-loss / {TAKE_PROFIT_PCT:.0%} premium target (1:{RISK_REWARD_RATIO:.0f}).")
 
     print("\nLoading datasets...")
 
@@ -767,29 +769,20 @@ def main():
         "NIFTY SPOT"
     )
 
-    if not OPTION_RAW_FILE.exists():
-        raise FileNotFoundError(
-            f"Missing file: {OPTION_RAW_FILE}. Run dhan_december_daily_download.py first."
-        )
-
-    option_raw = pd.read_csv(OPTION_RAW_FILE)
-    if "option_type" not in option_raw.columns:
-        raise ValueError("Raw option history must contain an option_type column.")
-
-    option_raw["option_type"] = (
-        option_raw["option_type"].astype(str).str.upper().str.strip()
-    )
-    ce_raw = option_raw[option_raw["option_type"].isin(["CE", "CALL"])].copy()
-    pe_raw = option_raw[option_raw["option_type"].isin(["PE", "PUT"])].copy()
+    for option_path in (CE_FILE, PE_FILE):
+        if not option_path.exists():
+            raise FileNotFoundError(
+                f"Missing file: {option_path}. Run dhan_december_daily_download.py first."
+            )
 
     ce = load_data(
-        ce_raw,
-        "1-MINUTE CE",
+        CE_FILE,
+        "5-MINUTE CE",
         keep_multiple_strikes=True
     )
     pe = load_data(
-        pe_raw,
-        "1-MINUTE PE",
+        PE_FILE,
+        "5-MINUTE PE",
         keep_multiple_strikes=True
     )
 

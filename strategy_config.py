@@ -1,24 +1,27 @@
-"""Shared settings for the NIFTY 1-minute options baseline.
+"""Shared settings for the NIFTY 5-minute options baseline.
 
-All NIFTY technical indicators and option-volume confirmation use completed
-1-minute candles. The held option is managed with a fixed 1:5 premium risk/reward.
+NIFTY indicators, option-volume confirmation, option entries and bracket exits
+use completed 5-minute candles. The premium bracket is fixed at 1:3 risk/reward.
 """
 
-STRATEGY_ID = "NIFTY_1M_100OTM_VOLUME_RR_1_5"
+STRATEGY_ID = "NIFTY_5M_100OTM_VOLUME_RR_1_3"
 
-# Entry settings: all indicators are calculated on completed 1-minute NIFTY spot bars.
+# All strategy conditions use completed 5-minute candles.
+CANDLE_TIMEFRAME_MINUTES = 5
+
+# Entry indicators are calculated on completed 5-minute NIFTY spot bars.
 OTM_POINTS = 100
 HMA_PERIOD = 55
 NIFTY_STRIKE_STEP = 50
 ADX_MINIMUM = 20.0
 
 # Selected 100-OTM option volume must exceed the previous 20 same-strike
-# 1-minute candles in the same trading session. Current candle excluded.
+# 5-minute candles in the same trading session. Current candle excluded.
 VOLUME_AVG_PERIOD = 20
 
-# Fixed option-premium bracket: 20% risk and 100% reward = 1:5.
+# Fixed option-premium bracket: 20% risk and 60% reward = 1:3.
 STOP_LOSS_PCT = 0.20
-TAKE_PROFIT_PCT = 1.00
+TAKE_PROFIT_PCT = 0.60
 RISK_REWARD_RATIO = TAKE_PROFIT_PCT / STOP_LOSS_PCT
 
 # Position sizing and intraday execution.
