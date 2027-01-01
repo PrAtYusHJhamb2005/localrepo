@@ -118,8 +118,8 @@ def load_inputs():
                 "and strategy_engine.py first."
             )
 
-    indicators = prepare(pd.read_csv(ALIGNED_FILE), "5-MINUTE NIFTY INDICATORS")
-    signals = prepare(pd.read_csv(SIGNALS_FILE), "VOLUME-QUALIFIED 5-MINUTE SIGNALS")
+    indicators = prepare(pd.read_csv(ALIGNED_FILE), "1-MINUTE NIFTY INDICATORS")
+    signals = prepare(pd.read_csv(SIGNALS_FILE), "VOLUME-QUALIFIED 1-MINUTE SIGNALS")
 
     required_signal_columns = {
         "SIGNAL",
@@ -305,7 +305,7 @@ def run_backtest(signals, indicators, ce, pe):
             pending_entry = None
             skipped_signals += 1
 
-        # Hard intraday square-off applies to both strategy branches.
+        # Hard intraday square-off applies to the baseline strategy.
         if position is not None and timestamp.time() >= FORCED_SQUARE_OFF_TIME:
             final_candle = get_option_candle(
                 position["option"], timestamp, position["strike_key"]
@@ -535,7 +535,7 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
 
 def main():
     print("\n==============================================")
-    print("NIFTY 5-MINUTE 100-OTM OPTIONS STRATEGY")
+    print("NIFTY 1-MINUTE 100-OTM OPTIONS STRATEGY")
     print("==============================================")
     print("Entry: SuperTrend 10,2 + EMA 7/21 + HMA 55 + MACD + RSI + ADX > 20")
     print("Indicator timeframe: completed 1-minute NIFTY spot candles.")
