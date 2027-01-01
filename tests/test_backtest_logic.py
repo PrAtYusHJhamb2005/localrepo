@@ -3,124 +3,126 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from strategy_config import USE_FIXED_PROFIT_TARGET
+from strategy_config import (
+    CAPITAL_PER_TRADE,
+    EXIT_ON_MACD_REVERSAL,
+    EXIT_ON_SUPERTREND_REVERSAL,
+    SLIPPAGE_PER_SIDE,
+    EXPIRY_DAY_SLIPPAGE_PER_SIDE,
+)
+from strategy_engine import _select_100_otm_rows
 from backtest_engine import (
-    get_volatility_stop_pct,
-    get_stop_exit,
-    update_trailing_stop,
-    prepare,
+    add_option_macd_crosses,
     build_contract_lookup,
+    calculate_statutory_charges,
+    slippage_per_unit,
 )
 
 
-class TestVolatilityStop(unittest.TestCase):
-    def test_atr_stop_has_fifteen_percent_floor(self):
-        pct, available = get_volatility_stop_pct(
-            100.0, {"OPTION_ATR_1M": 5.0}
+class TestEntryVolumeConfirmation(unittest.TestCase):
+    def make_frames(self, last_volume):
+        timestamps = pd.date_range(
+            "2026-12-30 09:15:00", periods=22, freq="5min"
         )
-        self.assertTrue(available)
-        self.assertAlmostEqual(pct, 0.15)
+        options = pd.DataFrame({
+            "datetime": timestamps,
+            "strike": 25100.0,
+            "close": 100.0,
+            "volume": [100.0] * 21 + [last_volume],
+        })
+        spot = pd.DataFrame({
+            "datetime": timestamps,
+            "close": 25000.0,
+        })
+        return options, spot
 
-    def test_atr_stop_is_capped_at_thirty_percent(self):
-        pct, available = get_volatility_stop_pct(
-            100.0, {"OPTION_ATR_1M": 30.0}
+    def test_selected_contract_must_exceed_previous_20_bar_average(self):
+        options, spot = self.make_frames(150.0)
+        selected = _select_100_otm_rows(options, spot, "CE")
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(float(selected.iloc[0]["volume"]), 150.0)
+        self.assertAlmostEqual(float(selected.iloc[0]["VOLUME_AVG"]), 100.0)
+
+    def test_equal_to_average_does_not_pass_volume_filter(self):
+        options, spot = self.make_frames(100.0)
+        selected = _select_100_otm_rows(options, spot, "CE")
+        self.assertTrue(selected.empty)
+
+
+class TestOptionMacdExit(unittest.TestCase):
+    def test_macd_cross_signals_are_calculated_on_option_minutes(self):
+        timestamps = pd.date_range(
+            "2026-12-30 09:15:00", periods=75, freq="min"
         )
-        self.assertTrue(available)
-        self.assertAlmostEqual(pct, 0.30)
+        close = np.concatenate([
+            np.linspace(100.0, 130.0, 35),
+            np.linspace(130.0, 90.0, 40),
+        ])
+        frame = pd.DataFrame({
+            "timestamp": timestamps,
+            "strike": 25100.0,
+            "strike_key": 25100.0,
+            "open": close,
+            "high": close + 1.0,
+            "low": close - 1.0,
+            "close": close,
+        })
+        result = add_option_macd_crosses(frame)
+        self.assertTrue(result["MACD_CROSS_DOWN_1M"].any())
+        self.assertIn("MACD_LINE_1M", result.columns)
+        self.assertIn("MACD_SIGNAL_1M", result.columns)
 
-    def test_missing_atr_does_not_fall_back_to_fixed_stop(self):
-        pct, available = get_volatility_stop_pct(
-            100.0, {"OPTION_ATR_1M": np.nan}
+    def test_macd_resets_after_a_missing_minute(self):
+        first = pd.date_range("2026-12-30 09:15:00", periods=40, freq="min")
+        second = pd.date_range("2026-12-30 10:00:00", periods=5, freq="min")
+        timestamps = first.append(second)
+        close = np.linspace(100.0, 120.0, len(timestamps))
+        frame = pd.DataFrame({
+            "timestamp": timestamps,
+            "strike": 25100.0,
+            "strike_key": 25100.0,
+            "open": close,
+            "high": close + 1.0,
+            "low": close - 1.0,
+            "close": close,
+        })
+        result = add_option_macd_crosses(frame)
+        after_gap = result[result["timestamp"] >= pd.Timestamp("2026-12-30 10:00:00")]
+        self.assertFalse(after_gap["MACD_CROSS_DOWN_1M"].any())
+        self.assertFalse(after_gap["MACD_CROSS_UP_1M"].any())
+
+
+class TestExecutionAssumptions(unittest.TestCase):
+    def test_macd_only_exit_and_fixed_allocation(self):
+        self.assertTrue(EXIT_ON_MACD_REVERSAL)
+        self.assertFalse(EXIT_ON_SUPERTREND_REVERSAL)
+        self.assertEqual(CAPITAL_PER_TRADE, 10000)
+
+    def test_normal_and_expiry_slippage(self):
+        self.assertAlmostEqual(
+            slippage_per_unit(pd.Timestamp("2026-12-30 10:00")),
+            SLIPPAGE_PER_SIDE,
         )
-        self.assertFalse(available)
-        self.assertTrue(np.isnan(pct))
-
-
-class TestTrailingStop(unittest.TestCase):
-    def make_position(self):
-        return {
-            "entry_price": 100.0,
-            "risk_pct": 0.20,
-            "highest_premium": 100.0,
-            "trailing_active": False,
-            "trailing_stop": None,
-        }
-
-    def test_trailing_activates_at_one_r_and_is_floored_at_entry(self):
-        position = self.make_position()
-        newly_active = update_trailing_stop(
-            position, {"high": 120.0}
+        self.assertAlmostEqual(
+            slippage_per_unit(pd.Timestamp("2026-12-29 10:00")),
+            EXPIRY_DAY_SLIPPAGE_PER_SIDE,
         )
-        self.assertTrue(newly_active)
-        self.assertTrue(position["trailing_active"])
-        self.assertAlmostEqual(position["trailing_stop"], 100.0)
 
-    def test_trailing_stop_only_moves_up(self):
-        position = self.make_position()
-        update_trailing_stop(position, {"high": 150.0})
-        first_stop = position["trailing_stop"]
-        update_trailing_stop(position, {"high": 130.0})
-        self.assertAlmostEqual(position["trailing_stop"], first_stop)
-        update_trailing_stop(position, {"high": 175.0})
-        self.assertGreater(position["trailing_stop"], first_stop)
+    def test_statutory_charge_helper_returns_positive_costs(self):
+        costs = calculate_statutory_charges(100.0, 110.0, 65)
+        self.assertGreater(costs["total_charges"], 0.0)
+        self.assertAlmostEqual(costs["brokerage"], 40.0)
 
-    def test_trailing_stop_exit_uses_active_level(self):
-        position = self.make_position()
-        update_trailing_stop(position, {"high": 120.0})
-        result = get_stop_exit(
-            position,
-            {"open": 110.0, "low": 99.0, "high": 112.0},
-        )
-        self.assertIsNotNone(result)
-        self.assertAlmostEqual(result[0], 100.0)
-        self.assertEqual(result[1], "TRAILING STOP")
-
-    def test_fixed_profit_target_is_disabled_by_default(self):
-        self.assertFalse(USE_FIXED_PROFIT_TARGET)
-        position = self.make_position()
-        result = get_stop_exit(
-            position,
-            {"open": 100.0, "low": 95.0, "high": 250.0},
-        )
-        self.assertIsNone(result)
-
-
-
-class TestCompactContractLookup(unittest.TestCase):
-    def test_lookup_stores_row_indices_not_series_objects(self):
+    def test_contract_lookup_stores_integer_indices(self):
         times = pd.date_range("2026-10-01 09:15:00", periods=2, freq="min")
         frame = pd.DataFrame({
             "timestamp": times,
-            "strike": [25000.0, 25100.0],
+            "strike_key": [25000.0, 25100.0],
         })
         lookup = build_contract_lookup(frame)
         self.assertEqual(lookup[(times[0], 25000.0)], 0)
         self.assertEqual(lookup[(times[1], 25100.0)], 1)
         self.assertTrue(all(isinstance(value, int) for value in lookup.values()))
-
-class TestOptionAtrGaps(unittest.TestCase):
-    def test_atr_resets_after_missing_minute(self):
-        first_session_segment = pd.date_range(
-            "2026-10-01 09:15:00", periods=7, freq="min"
-        )
-        second_segment_after_gap = pd.date_range(
-            "2026-10-01 09:30:00", periods=7, freq="min"
-        )
-        timestamps = first_session_segment.append(second_segment_after_gap)
-        values = np.arange(len(timestamps), dtype=float) + 100.0
-        frame = pd.DataFrame({
-            "datetime": timestamps,
-            "strike": 25000.0,
-            "open": values,
-            "high": values + 1.0,
-            "low": values - 1.0,
-            "close": values + 0.2,
-        })
-
-        prepared = prepare(frame, "TEST OPTION", keep_multiple_strikes=True)
-        after_gap = prepared[prepared["timestamp"] >= pd.Timestamp("2026-10-01 09:30:00")]
-        self.assertTrue(after_gap["OPTION_ATR_1M"].iloc[:5].isna().all())
-        self.assertTrue(pd.notna(after_gap["OPTION_ATR_1M"].iloc[5]))
 
 
 if __name__ == "__main__":

@@ -1,63 +1,57 @@
-"""Shared settings for the NIFTY intraday options research/backtest.
+"""Shared settings for the NIFTY 5-minute options baseline.
 
-Signals use completed 5-minute NIFTY spot candles. Option entry and exit
-management use the selected absolute contract's 1-minute candles.
+Entry signals are evaluated on completed 5-minute NIFTY spot candles.
+Option entry and MACD-reversal exit execution use the selected absolute
+contract's 1-minute candles. There is no fixed premium stop/target or RR ratio.
 """
 
-STRATEGY_ID = "NIFTY_5M_VIX_ATR_RISK"
+STRATEGY_ID = "NIFTY_5M_100OTM_MACD_1M_VOLUME"
+
+# Original NIFTY 5-minute entry setup.
+OTM_POINTS = 100
 HMA_PERIOD = 55
 NIFTY_STRIKE_STEP = 50
-
-# Entry trend-strength and volatility-regime filters.
 ADX_MINIMUM = 20.0
-QUIET_DAY_RANGE_MIN_PCT = 0.005  # Wait until cumulative session high-low >= 0.5% of session open.
 
-# India VIX expected-move strike selection.
-VIX_EXPECTED_MOVE_FRACTION = 0.30
-TRADING_DAYS_PER_YEAR = 252
+# Volume confirmation uses the selected 100-OTM option's 5-minute candles.
+# Current bar volume must exceed the average of the previous 20 same-strike
+# candles from the same trading session.
+VOLUME_AVG_PERIOD = 20
 
-# Option ATR-based risk controls, calculated on the held option's own 1-minute OHLC.
-OPTION_ATR_PERIOD = 14
-OPTION_ATR_MIN_PERIODS = 5
-OPTION_ATR_MULTIPLIER = 1.5
-OPTION_STOP_MIN_PCT = 0.15
-OPTION_STOP_MAX_PCT = 0.30
-TRAILING_ACTIVATION_R = 1.0
-# Trailing distance uses the same ATR-derived percentage as the initial stop.
-USE_FIXED_PROFIT_TARGET = False
-FIXED_PROFIT_TARGET_PCT = 1.00  # Optional +100% target if the switch above is enabled.
+# Exit on MACD(12, 26, 9) reversal of the held option's own 1-minute candles.
+EXIT_ON_MACD_REVERSAL = True
+EXIT_ON_SUPERTREND_REVERSAL = False
+OPTION_MACD_FAST = 12
+OPTION_MACD_SLOW = 26
+OPTION_MACD_SIGNAL = 9
+EXIT_EXECUTION = "NEXT_CANDLE_OPEN"
 
-# Risk-based position sizing.
-RISK_PER_TRADE_PCT = 0.01  # Risk 1% of current backtest capital per trade.
-
-# Expiry-day policy. NIFTY weekly expiry is Tuesday; skip fresh entries that day.
-SKIP_TUESDAY_ENTRIES = True
-# Q4 2026 Tuesday exchange holidays; weekly expiry moves to the previous session.
-# Update this list from the relevant NSE holiday calendar when testing another period.
-ADDITIONAL_EXPIRY_SKIP_DATES = (
-    "2026-10-19",  # 20-Oct-2026 Tuesday holiday
-    "2026-11-09",  # 10-Nov-2026 Tuesday holiday
-    "2026-11-23",  # 24-Nov-2026 Tuesday holiday
-)
-
-# Execution assumptions for NSE NIFTY options.
-NIFTY_LOT_SIZE = 65  # Verify against the dated contract master before testing other date ranges.
+# Position sizing and intraday execution.
+NIFTY_LOT_SIZE = 65  # Verify against the dated contract master for each test period.
 INITIAL_CAPITAL = 100000
+CAPITAL_PER_TRADE = 10000
 LAST_ENTRY_TIME = "15:00"
 FORCED_SQUARE_OFF_TIME = "15:20"
 
+# Shared NSE option execution-cost assumptions. Keep aligned with the
+# backup/vix-atr strategy branch for direct strategy comparisons.
 BROKERAGE_PER_ORDER = 20.0
-SLIPPAGE_PER_SIDE = 0.75          # Rupees per option unit per side on normal days.
+SLIPPAGE_PER_SIDE = 0.75
 EXPIRY_DAY_SLIPPAGE_PER_SIDE = 1.50
 
-# NSE options charges: configurable assumptions for the selected 3-month window.
-# Exchange transaction charge = 0.0355299%; IPFT component = ₹0.01/crore.
 NSE_OPTION_TXN_CHARGE_PCT = 0.000355299
 NSE_IPFT_PER_CRORE = 0.01
 SEBI_TURNOVER_FEE_PER_CRORE = 10.0
-STT_SELL_PCT = 0.0015             # 0.15% of sell-side option premium, effective 1-Apr-2026.
-STAMP_DUTY_BUY_PCT = 0.00003      # 0.003% on buy-side option premium.
+STT_SELL_PCT = 0.0015
+STAMP_DUTY_BUY_PCT = 0.00003
 GST_RATE = 0.18
 
-# Data window: downloader default is the previous 3 calendar months, end-exclusive today.
+# Tuesday expiry and known holiday-shifted expiry dates receive higher
+# modeled slippage; this list does not block entries.
+ADDITIONAL_EXPIRY_DATES = (
+    "2026-10-19",
+    "2026-11-09",
+    "2026-11-23",
+)
+
 DEFAULT_LOOKBACK_MONTHS = 3
