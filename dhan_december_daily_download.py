@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download one year of NIFTY 5-minute spot and weekly-option history from Dhan.
+"""Download three months of NIFTY/VIX 1-minute spot and weekly-option history from Dhan.
 
 IMPORTANT DATA METHOD
 ---------------------
@@ -35,13 +35,14 @@ BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "historical_data"
 IST = ZoneInfo("Asia/Kolkata")
 
-# Defaults are a rolling 365-calendar-day window ending today (end-exclusive).
-DEFAULT_LOOKBACK_DAYS = 365
+# Default to the previous three calendar months, ending today (end-exclusive).
+DEFAULT_LOOKBACK_MONTHS = 3
 SPOT_REQUEST_CHUNK_DAYS = 60  # Below Dhan's documented 90-day intraday request limit.
 OPTION_REQUEST_CHUNK_DAYS = 1  # This account previously rejected 7-day rolling-option requests.
 
 
 NIFTY_SECURITY_ID = 13
+INDIA_VIX_SECURITY_ID = os.getenv("DHAN_INDIA_VIX_SECURITY_ID", "21").strip()
 INDEX_SEGMENT = "IDX_I"
 OPTION_SEGMENT = "NSE_FNO"
 OPTION_INSTRUMENT = "OPTIDX"
@@ -62,12 +63,15 @@ OPTION_OFFSETS_BY_TYPE = {
 REQUEST_PAUSE_SECONDS = 1.50
 MAX_RETRIES = 4
 
-def default_date_range(days: int = DEFAULT_LOOKBACK_DAYS) -> tuple[str, str]:
-    """Return [today-days, today) in Asia/Kolkata; today's incomplete session is excluded."""
-    if days < 1:
-        raise ValueError("Lookback days must be positive.")
+def default_date_range(days: int | None = None) -> tuple[str, str]:
+    """Return the previous 3 calendar months (or --days override), end-exclusive."""
     end_day = datetime.now(IST).date()
-    start_day = end_day - timedelta(days=days)
+    if days is None:
+        start_day = (pd.Timestamp(end_day) - pd.DateOffset(months=DEFAULT_LOOKBACK_MONTHS)).date()
+    else:
+        if days < 1:
+            raise ValueError("Lookback days must be positive.")
+        start_day = end_day - timedelta(days=days)
     return start_day.isoformat(), end_day.isoformat()
 
 
@@ -213,6 +217,10 @@ def resample_spot_1m_to_5m(one_minute: pd.DataFrame) -> pd.DataFrame:
     if one_minute.empty:
         raise RuntimeError("Dhan returned zero NIFTY spot minute candles.")
     df = one_minute.copy()
+    if "volume" not in df.columns:
+        df["volume"] = 0.0
+    else:
+        df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0)
     df = df.sort_values("datetime").drop_duplicates("datetime", keep="last")
     df = df[df["datetime"].dt.time.between(dt_time(9, 15), dt_time(15, 29))]
     df = df.set_index("datetime")
@@ -298,6 +306,84 @@ def download_spot_5m(headers: dict[str, str], start: str, end_exclusive: str) ->
     print(f"\\n[SPOT] Saved {len(result):,} five-minute candles -> {path}", flush=True)
     return result
 
+
+
+def download_india_vix_5m(headers: dict[str, str], start: str, end_exclusive: str) -> pd.DataFrame:
+    """Download India VIX 1-minute index candles in resumable 60-day chunks."""
+    cache_dir = OUTPUT_DIR / "vix_parts"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    chunks = list(date_chunks(start, end_exclusive, SPOT_REQUEST_CHUNK_DAYS))
+    raw_parts: list[pd.DataFrame] = []
+
+    print(
+        f"\\n[VIX] Fetching India VIX 1-minute candles for {len(chunks)} chunks "
+        f"using Dhan security ID {INDIA_VIX_SECURITY_ID}.",
+        flush=True,
+    )
+
+    for index, (chunk_start, chunk_end) in enumerate(chunks, start=1):
+        checkpoint = cache_dir / f"INDIA_VIX_1MIN_{chunk_start}_{chunk_end}.csv"
+        if checkpoint.exists():
+            part = pd.read_csv(checkpoint, parse_dates=["datetime"])
+            print(
+                f"[VIX {index:02d}/{len(chunks):02d}] {chunk_start} to {chunk_end} "
+                f"— checkpoint reused ({len(part):,} rows)",
+                flush=True,
+            )
+        else:
+            payload = {
+                "securityId": str(INDIA_VIX_SECURITY_ID),
+                "exchangeSegment": INDEX_SEGMENT,
+                "instrument": SPOT_INSTRUMENT,
+                "interval": RAW_INTERVAL,
+                "oi": False,
+                "fromDate": f"{chunk_start} 09:15:00",
+                "toDate": f"{chunk_end} 15:30:00",
+            }
+            print(
+                f"\\n[VIX {index:02d}/{len(chunks):02d}] Requesting {chunk_start} to {chunk_end}",
+                flush=True,
+            )
+            response = request_json(
+                INTRADAY_URL, headers, payload, "India VIX intraday history"
+            )
+            data = unwrap_data(response)
+            part = load_candle_rows(data, chunk_start, chunk_end)
+            if part.empty:
+                raise RuntimeError(
+                    f"India VIX returned no candles for {chunk_start} to {chunk_end}. "
+                    "Check the Dhan index security ID, IDX_I segment and Data API entitlement."
+                )
+            for col in ("open", "high", "low", "close"):
+                part[col] = pd.to_numeric(part[col], errors="coerce")
+            if "volume" not in part.columns:
+                part["volume"] = 0.0
+            part = part.dropna(subset=["open", "high", "low", "close"])
+            part.to_csv(checkpoint, index=False)
+            print(f"    Saved India VIX checkpoint: {len(part):,} rows", flush=True)
+            time.sleep(REQUEST_PAUSE_SECONDS)
+
+        if not part.empty:
+            raw_parts.append(part)
+
+    if not raw_parts:
+        raise RuntimeError("No India VIX 1-minute candles were downloaded.")
+
+    raw = pd.concat(raw_parts, ignore_index=True)
+    raw["datetime"] = pd.to_datetime(raw["datetime"], errors="coerce")
+    for col in ("open", "high", "low", "close"):
+        raw[col] = pd.to_numeric(raw[col], errors="coerce")
+    raw = raw.dropna(subset=["datetime", "open", "high", "low", "close"])
+    raw = raw.sort_values("datetime").drop_duplicates("datetime", keep="last").reset_index(drop=True)
+    raw.to_csv(OUTPUT_DIR / "INDIA_VIX_1MIN_RAW.csv", index=False)
+
+    result = resample_spot_1m_to_5m(raw)
+    if result.empty:
+        raise RuntimeError("India VIX resampling produced no 5-minute candles.")
+    path = OUTPUT_DIR / "INDIA_VIX_5MIN.csv"
+    result.to_csv(path, index=False)
+    print(f"[VIX] Saved {len(result):,} five-minute candles -> {path}", flush=True)
+    return result
 
 def offset_label(offset: int) -> str:
     return "ATM" if offset == 0 else f"ATM{offset:+d}"
@@ -525,7 +611,7 @@ def resample_one_option_type(raw: pd.DataFrame, side: str) -> pd.DataFrame:
 
 
 def validate_data_coverage(
-    spot: pd.DataFrame, ce: pd.DataFrame, pe: pd.DataFrame,
+    spot: pd.DataFrame, ce: pd.DataFrame, pe: pd.DataFrame, vix: pd.DataFrame,
     start: str, end_exclusive: str,
 ) -> None:
     """Report and sanity-check a full-year dataset without accepting tiny partial downloads."""
@@ -536,7 +622,7 @@ def validate_data_coverage(
 
     print("\\nCOVERAGE CHECK")
     print(f"Requested calendar window: {start_day} through {end_day} ({span_days} days)")
-    for label, frame in (("SPOT", spot), ("CE", ce), ("PE", pe)):
+    for label, frame in (("SPOT", spot), ("INDIA VIX", vix), ("CE", ce), ("PE", pe)):
         dates = sorted(pd.to_datetime(frame["datetime"], errors="coerce").dropna().dt.date.unique())
         if not dates:
             raise RuntimeError(f"{label} output has no dates.")
@@ -579,6 +665,29 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
     print("One-day requests only. The ATM±10 edge probes verify the wider near-expiry index-option range.")
     print("No full download is started.")
     failures: list[str] = []
+
+    print(f"\\n[VIX PROBE] India VIX security ID {INDIA_VIX_SECURITY_ID}", flush=True)
+    try:
+        vix_payload = {
+            "securityId": str(INDIA_VIX_SECURITY_ID),
+            "exchangeSegment": INDEX_SEGMENT,
+            "instrument": SPOT_INSTRUMENT,
+            "interval": RAW_INTERVAL,
+            "oi": False,
+            "fromDate": f"{start} 09:15:00",
+            "toDate": f"{one_day_end} 15:30:00",
+        }
+        vix_response = request_json(
+            INTRADAY_URL, headers, vix_payload, "India VIX diagnostic"
+        )
+        vix_rows = load_candle_rows(unwrap_data(vix_response), start, one_day_end)
+        if vix_rows.empty:
+            raise RuntimeError("India VIX probe returned zero rows.")
+        print(f"  SUCCESS: {len(vix_rows):,} one-minute rows", flush=True)
+    except Exception as exc:
+        failures.append(f"India VIX: {exc}")
+        print(f"  FAILED: {exc}", flush=True)
+
     for index, (description, side, offset) in enumerate(tests, start=1):
         print(f"\n[{index}/{len(tests)}] {description}: {start} to {one_day_end} (end exclusive)", flush=True)
         try:
@@ -604,11 +713,11 @@ def run_probe_matrix(headers: dict[str, str], start: str, end_exclusive: str) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Download one year of NIFTY 5-minute spot and rolling weekly options data from Dhan."
+        description="Download 3 months of NIFTY/India VIX 1-minute candles and rolling weekly options from Dhan."
     )
     parser.add_argument(
-        "--days", type=int, default=DEFAULT_LOOKBACK_DAYS,
-        help="Calendar-day lookback (default: 365). Dhan supports historical data up to five years.",
+        "--days", type=int, default=None,
+        help="Optional calendar-day lookback override. Default is the previous 3 calendar months.",
     )
     parser.add_argument("--from-date", default=None, help="Inclusive start date YYYY-MM-DD.")
     parser.add_argument(
@@ -621,7 +730,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.days < 1 or args.days > 1825:
+    if args.days is not None and (args.days < 1 or args.days > 1825):
         raise ValueError("--days must be between 1 and 1825 (Dhan's documented five-year history window).")
     default_start, default_end = default_date_range(args.days)
     start = args.from_date or default_start
@@ -642,18 +751,21 @@ def main() -> None:
         return
 
     print("=" * 78)
-    print("NIFTY ONE-YEAR 5-MINUTE SPOT + WEEKLY OPTIONS DATA DOWNLOAD")
+    print("NIFTY THREE-MONTH 1-MINUTE SPOT + INDIA VIX + WEEKLY OPTIONS DOWNLOAD")
     print("=" * 78)
     print(f"Dates: {start} through {(pd.Timestamp(end_exclusive) - pd.Timedelta(days=1)).date()}")
     print("Source: DhanHQ intraday history + rolling expired-options endpoint")
+    print(f"Default date window: previous {DEFAULT_LOOKBACK_MONTHS} calendar months (use --days to override)")
     print("Spot: 1-minute bars requested in 60-day chunks; resampled to 5 minutes.")
     print("Options: 1-minute rolling bars requested one trading day at a time;")
     print("         CALL and PUT ATM-10 through ATM+10, aggregated by absolute strike.")
     print("         Wider history helps track fixed option contracts as NIFTY moves.")
-    print("Completed spot chunks and option day/strike-offset requests are cached for safe resume.")
+    print("India VIX: 1-minute index history, resampled to 5-minute candles for expected-move strikes.")
+    print("Completed spot, VIX and option checkpoints are cached for safe resume.")
     print("No live orders will be placed.\\n")
 
     spot = download_spot_5m(headers, start, end_exclusive)
+    vix = download_india_vix_5m(headers, start, end_exclusive)
     spot_trading_dates = sorted(
         pd.to_datetime(spot["datetime"], errors="coerce")
         .dropna().dt.strftime("%Y-%m-%d").unique().tolist()
@@ -671,12 +783,15 @@ def main() -> None:
     print(f"\\n[CE] Saved {len(ce):,} strike-candles -> {ce_path}")
     print(f"[PE] Saved {len(pe):,} strike-candles -> {pe_path}")
 
-    validate_data_coverage(spot, ce, pe, start, end_exclusive)
+    validate_data_coverage(spot, ce, pe, vix, start, end_exclusive)
 
     print("\\nDOWNLOAD COMPLETE")
     print(f"NIFTY spot 5m candles : {len(spot):,}")
     print(f"NIFTY CE 5m rows      : {len(ce):,}")
     print(f"NIFTY PE 5m rows      : {len(pe):,}")
+    print(f"India VIX 5m candles  : {len(vix):,}")
+    print(f"India VIX 1m raw      : {len(pd.read_csv(OUTPUT_DIR / 'INDIA_VIX_1MIN_RAW.csv')):,}")
+    print(f"NIFTY option 1m rows  : {len(option_minutes):,}")
     print(f"Output directory      : {OUTPUT_DIR.resolve()}")
     print("\\nNext run:")
     print("python strategy_engine.py")
