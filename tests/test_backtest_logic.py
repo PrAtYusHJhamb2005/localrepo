@@ -9,6 +9,7 @@ from backtest_engine import (
     get_stop_exit,
     update_trailing_stop,
     prepare,
+    build_contract_lookup,
 )
 
 
@@ -83,6 +84,19 @@ class TestTrailingStop(unittest.TestCase):
         )
         self.assertIsNone(result)
 
+
+
+class TestCompactContractLookup(unittest.TestCase):
+    def test_lookup_stores_row_indices_not_series_objects(self):
+        times = pd.date_range("2026-10-01 09:15:00", periods=2, freq="min")
+        frame = pd.DataFrame({
+            "timestamp": times,
+            "strike": [25000.0, 25100.0],
+        })
+        lookup = build_contract_lookup(frame)
+        self.assertEqual(lookup[(times[0], 25000.0)], 0)
+        self.assertEqual(lookup[(times[1], 25100.0)], 1)
+        self.assertTrue(all(isinstance(value, int) for value in lookup.values()))
 
 class TestOptionAtrGaps(unittest.TestCase):
     def test_atr_resets_after_missing_minute(self):
