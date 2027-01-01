@@ -176,10 +176,16 @@ def build_timestamp_lookup(df):
 
 
 def build_contract_lookup(df):
-    """Map each timestamp and absolute strike to its rolling-history candle."""
+    """Map each timestamp/absolute strike to a compact integer row index.
+
+    Do not store a full pandas Series for every 1-minute option candle; a
+    three-month, multi-offset history can contain around a million rows.
+    """
     return {
-        (row["timestamp"], round(float(row["strike"]), 2)): row
-        for _, row in df.iterrows()
+        (timestamp, round(float(strike), 2)): row_index
+        for row_index, (timestamp, strike) in enumerate(
+            zip(df["timestamp"], df["strike"])
+        )
     }
 
 
@@ -287,7 +293,23 @@ def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
 
 
 def run_backtest(signals, indicators, ce, pe):
-    option_data = {"CE": build_contract_lookup(ce), "PE": build_contract_lookup(pe)}
+    option_frames = {
+        "CE": ce.reset_index(drop=True),
+        "PE": pe.reset_index(drop=True),
+    }
+    option_indices = {
+        side: build_contract_lookup(frame)
+        for side, frame in option_frames.items()
+    }
+
+    def get_option_candle(option_type, timestamp, strike):
+        row_index = option_indices[option_type].get(
+            (timestamp, round(float(strike), 2))
+        )
+        if row_index is None:
+            return None
+        return option_frames[option_type].iloc[row_index]
+
     signal_lookup = build_timestamp_lookup(signals)
 
     timeline = sorted(
@@ -366,8 +388,8 @@ def run_backtest(signals, indicators, ce, pe):
 
         # Force square-off at/after 15:20 IST on the held absolute contract.
         if position is not None and timestamp.time() >= FORCED_SQUARE_OFF_TIME:
-            exit_row = option_data[position["option"]].get(
-                (timestamp, position["strike_key"])
+            exit_row = get_option_candle(
+                position["option"], timestamp, position["strike_key"]
             )
             if exit_row is not None and float(exit_row["open"]) > 0:
                 close_position(timestamp, float(exit_row["open"]), "FORCED SQUARE-OFF")
@@ -401,7 +423,7 @@ def run_backtest(signals, indicators, ce, pe):
             ):
                 option_type = pending_entry["option"]
                 strike_key = pending_entry["strike_key"]
-                entry_row = option_data[option_type].get((timestamp, strike_key))
+                entry_row = get_option_candle(option_type, timestamp, strike_key)
                 if entry_row is not None:
                     raw_entry_price = float(entry_row["open"])
                     if raw_entry_price > 0:
@@ -496,8 +518,8 @@ def run_backtest(signals, indicators, ce, pe):
         # Update high-water mark only after this bar passed the stop test;
         # a newly raised trailing stop applies from the next minute.
         if position is not None and timestamp >= position["entry_time"]:
-            held_candle = option_data[position["option"]].get(
-                (timestamp, position["strike_key"])
+            held_candle = get_option_candle(
+                position["option"], timestamp, position["strike_key"]
             )
             if held_candle is None:
                 position["missing_candle_count"] = position.get("missing_candle_count", 0) + 1
