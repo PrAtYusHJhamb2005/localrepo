@@ -811,11 +811,20 @@ def main():
         index=False
     )
 
-    # Save only actual entry signals.
+    # A directional signal is executable only when its VIX-scaled listed
+    # option strike exists in the 5-minute history. Do not write unusable
+    # signals to the backtest input; count them separately.
+    candidate_mask = combined["SIGNAL"].isin(["BUY_SIGNAL", "SHORT_SIGNAL"])
+    missing_strike_mask = candidate_mask & pd.to_numeric(
+        combined["SELECTED_STRIKE"], errors="coerce"
+    ).isna()
+    missing_strike_signals = int(missing_strike_mask.sum())
+    combined.loc[missing_strike_mask, "SIGNAL"] = "NO_SIGNAL"
+    combined.loc[missing_strike_mask, "BULLISH_SIGNAL"] = False
+    combined.loc[missing_strike_mask, "BEARISH_SIGNAL"] = False
+
     signals = combined[
-        combined["SIGNAL"].isin(
-            ["BUY_SIGNAL", "SHORT_SIGNAL"]
-        )
+        combined["SIGNAL"].isin(["BUY_SIGNAL", "SHORT_SIGNAL"])
     ].copy()
 
     signals.to_csv(
@@ -838,7 +847,8 @@ def main():
     print("Aligned candles:", len(combined))
     print("Bullish signals:", bullish)
     print("Bearish signals:", bearish)
-    print("Total signals:", len(signals))
+    print("Total executable signals:", len(signals))
+    print("Signals skipped: no qualifying strike candle:", missing_strike_signals)
     print("Volatility-active candles:", int(combined["VOLATILITY_ACTIVE"].sum()))
     print("VIX history available:", int(combined["VIX_CLOSE"].notna().sum()))
     print(
