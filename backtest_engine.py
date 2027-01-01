@@ -326,8 +326,8 @@ def run_backtest(signals, indicators, ce, pe):
             pending_entry = None
             continue
 
-        # Entry follows a completed 1-minute NIFTY signal candle and uses
-        # the exact next 1-minute OPEN of the selected absolute option contract.
+        # Entry follows a completed 5-minute NIFTY signal candle and uses
+        # the exact next 5-minute OPEN of the selected absolute option contract.
         if position is None and pending_entry is not None:
             if timestamp > pending_entry["execution_time"]:
                 skipped_signals += 1
