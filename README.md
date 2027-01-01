@@ -1,106 +1,98 @@
 # NIFTY 5-Minute Weekly Options Strategy
 
-Python research and backtesting project for directional NIFTY weekly-options buying using DhanHQ historical data.
+Python research and backtesting project using DhanHQ 1-minute historical option data and 5-minute NIFTY spot signals.
 
-## Timeframe and instruments
-- Signal timeframe: 5-minute NIFTY 50 spot candles.
-- Entry signal timeframe: 5-minute NIFTY spot candles.
-- Option entry timeframe: next 5-minute option candle OPEN after the signal candle completes.
-- Stop-loss, target and trailing-stop monitoring: 1-minute candles of the same absolute CE or PE strike.
-- The downloader fetches 1-minute history and aggregates it to 5-minute bars; option candles are aggregated separately by absolute strike.
-- Buy weekly CE on a bullish signal or weekly PE on a bearish signal, selecting a listed strike at least 100 NIFTY points OTM.
+## Date window and data
 
-## Entry indicators
-All entry indicators are calculated from NIFTY spot candles:
-- SuperTrend (ATR 10, multiplier 2).
-- EMA 7 and EMA 21.
-- HMA 55.
-- MACD (12, 26, 9).
-- RSI 14, bullish above 50 and bearish below 50.
-- ADX (14, 14), with the mandatory trend-strength filter **ADX > 20** for both directions.
+The downloader defaults to the previous **three calendar months**, end-exclusive (for a run on 1 January 2027 this is 1 October 2026 through 31 December 2026).
 
-ADX measures trend strength, not direction. SuperTrend is an entry filter and is not used as an exit.
+- NIFTY spot: 1-minute Dhan bars, also resampled to 5-minute bars for indicators.
+- India VIX: 1-minute bars, also resampled to 5-minute bars. Default security ID is 21; use `DHAN_INDIA_VIX_SECURITY_ID` and `DHAN_INDIA_VIX_EXCHANGE_SEGMENT` to override if required by the account's instrument master.
+- Weekly options: 1-minute rolling-option candles, grouped by actual absolute strike. Requests cover CALL and PUT ATM-10 through ATM+10, one trading date per request. This is 42 option requests per trading date and is intentionally wide so the same absolute strike can remain in the downloaded data while NIFTY moves.
+- Successful spot, VIX and option requests are checkpointed locally and reused on restart.
+- Raw market-data files are stored locally in `historical_data/`; do not commit licensed market-data CSVs, credentials or tokens to GitHub.
 
-### Bullish entry — buy CE
-All conditions must be true on a completed 5-minute NIFTY candle:
-1. SuperTrend bullish.
-2. EMA 7 > EMA 21.
-3. NIFTY close > HMA 55.
-4. MACD line > MACD signal line.
-5. RSI 14 > 50.
-6. ADX > 20.
+Run the API diagnostic first:
 
-### Bearish entry — buy PE
-All conditions must be true on a completed 5-minute NIFTY candle:
-1. SuperTrend bearish.
-2. EMA 7 < EMA 21.
-3. NIFTY close < HMA 55.
-4. MACD line < MACD signal line.
-5. RSI 14 < 50.
-6. ADX > 20.
+```bash
+python dhan_december_daily_download.py --probe-only
+```
 
-A signal is generated only when the full alignment changes from false to true. When a completed NIFTY candle first shows the full entry alignment, the strategy generates a signal and enters at the next available 5-minute OPEN of the selected option contract.
-
-## Option strike selection
-- CE: choose the closest available listed strike at or above NIFTY spot + 100 points.
-- PE: choose the closest available listed strike at or below NIFTY spot - 100 points.
-- The backtest tracks the same absolute strike during the entire trade.
-
-## Exit management
-**Premium-based risk/reward: 1:3, with a profit-protecting trailing stop.**
-- Initial stop-loss: 10% below the option entry premium (1R).
-- Fixed target: 30% above the option entry premium (3R).
-- Trailing activation: when the option premium reaches +10% from entry (+1R).
-- Trailing distance: 10% below the highest option premium reached since entry.
-- Break-even stop-level floor: after activation, the stop level cannot be set below entry premium. A gap through the level or execution slippage can still produce a fill below entry.
-- The trailing level is updated only after a completed 1-minute candle and applies from the next minute. This avoids using the current candle's high to move the stop and then assuming its low happened afterward.
-- Stop and target are checked against the selected absolute option contract's 1-minute OHLC. Gaps through a stop are filled at the candle open. If both stop and target fall within one one-minute candle, the backtest assumes the stop was hit first.
-- MACD reversal is not an exit condition; MACD remains part of the entry alignment only.
-- Intraday square-off: force close at/after 15:20 IST; positions are not carried overnight.
-
-
-## Historical data download — one year
-The maintained downloader is `dhan_december_daily_download.py` (the filename is retained for compatibility; it now defaults to a rolling 365-calendar-day window ending today, excluding today's incomplete session).
-- NIFTY spot: Dhan 1-minute intraday data is fetched in 60-calendar-day chunks, then resampled to 5 minutes.
-- Weekly options: rolling 1-minute data is requested one trading day at a time for CALL and PUT offsets ATM-10 through ATM+10, then aggregated into 5-minute candles by actual absolute strike.
-- The wider offset range helps retain a fixed absolute option contract as NIFTY moves; narrow ATM+2/+3 and ATM-2/-3 data can omit that contract later in the trade.
-- This requires 42 rolling-options requests per NIFTY trading day (21 offsets × 2 option types), compared with 4 in the earlier narrow downloader. Existing checkpoints are reused, while new offsets are fetched on the next run.
-- Completed spot chunks and option request results are cached under `historical_data/spot_parts/` and `historical_data/rolling_options_parts/`. Re-running the same date range resumes from completed checkpoints.
-- Spot and option outputs retain the filenames consumed by the strategy: `NIFTY_SPOT_5MIN.csv`, `NIFTY_OTM_CE_5MIN.csv`, and `NIFTY_OTM_PE_5MIN.csv`.
-- The downloader also saves `NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv`; the backtest requires this file for 1-minute option exit simulation.
-
-Run the combined downloader:
+Then run the full three-month download:
 
 ```bash
 python dhan_december_daily_download.py
 ```
 
-Optional date controls:
+Optional explicit range:
 
 ```bash
-python dhan_december_daily_download.py --days 365
-python dhan_december_daily_download.py --from-date 2025-12-31 --to-date-exclusive 2026-12-31
-python dhan_december_daily_download.py --probe-only
+python dhan_december_daily_download.py --from-date 2026-10-01 --to-date-exclusive 2027-01-01
 ```
 
-The Dhan intraday endpoint documents up to 90 days per request; the code uses 60-day chunks. Dhan's rolling expired-options API documents up to 30 days per call and up to five years of history. However, this account previously rejected a seven-day rolling-options call with DH-905, so the downloader deliberately uses one-day option requests. A full-year run therefore makes many calls; it resumes from the saved daily checkpoints if interrupted.
+The spot and VIX requests are chunked in 60-calendar-day windows. Rolling-options requests are one calendar day each because this Dhan account previously returned DH-905 for seven-day requests. The three-month options pull is a large number of requests; completed checkpoints are reused if the run is interrupted.
 
-Historical intraday and expired-options access requires the appropriate Dhan Data API entitlement. If Dhan returns HTTP 403, check the Data API subscription/permissions and access token before retrying.
+## Entry conditions
 
-## Backtest assumptions
-- Initial capital: ₹100,000.
-- Premium allocation per trade: up to ₹10,000.
-- Whole lots only; configured December 2026 NIFTY lot size assumption: 65 (verify against the dated contract master before using other dates).
-- New entries only before 15:00 IST; forced square-off at 15:20 IST.
-- Brokerage assumption: ₹20 per order. Statutory charges, taxes and slippage are not fully modelled; current additional cost setting is zero.
-- One open position at a time; no pyramiding and no simultaneous CE/PE positions.
+All indicators are evaluated on completed 5-minute NIFTY spot candles.
 
-## Workflow
-1. Run `python dhan_december_daily_download.py` to create one year of spot and weekly-option candles.
-2. Run `python strategy_engine.py` to calculate indicators and generate ADX-filtered signals.
-3. Run `python backtest_engine.py` to simulate 5-minute signal entries and 1-minute option execution/exit management with a 10% initial premium stop, 30% target (1:3), and 10% trailing stop activated at +1R.
+Bullish CE entry:
+1. SuperTrend (ATR 10, multiplier 2) is bullish.
+2. EMA 7 > EMA 21.
+3. NIFTY close > HMA 55.
+4. MACD (12, 26, 9) line > signal.
+5. RSI 14 > 50.
+6. ADX (14, 14) > 20.
+7. Cumulative session high-low range is at least 0.5% of the session open.
 
-This is a historical research/backtest implementation. The scripts do not place live orders or provide live position management. Results depend on data quality, contract availability, execution assumptions, and complete transaction-cost modelling.
+Bearish PE entry uses the opposite SuperTrend, EMA, HMA, MACD and RSI directions, with ADX > 20 and the same 0.5% intraday range gate.
 
-## Credential safety
-Set `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN` as environment variables. Never commit API tokens, `.env` files, virtual environments, or private account data.
+A signal is generated only when full alignment transitions from false to true. The signal candle is labelled by its opening time; entry is at the first available 1-minute option OPEN at or after five minutes later.
+
+## Strike selection from India VIX
+
+India VIX is annualised. The one-trading-day expected move approximation is:
+
+`NIFTY spot × (India VIX / 100) / sqrt(252)`
+
+The selected OTM distance is 0.3 × that expected move, rounded upward to the next 50-point NIFTY strike interval, with a 50-point minimum. CE selects the nearest listed strike at or above spot plus the distance; PE selects the nearest at or below spot minus the distance.
+
+This is a volatility-scaled proxy, not an option delta calculation. Delta-based selection would require reliable point-in-time option Greeks.
+
+## Risk management and position size
+
+- No fixed profit target. Open positions are managed by the trailing stop and intraday square-off.
+- Option ATR: Wilder-style ATR(14) calculated from the held contract's own earlier 1-minute candles.
+- Initial stop distance: 1.5 × option ATR / entry premium, clamped between 15% and 30%.
+- Trailing stop distance: the same ATR-derived percentage.
+- Trailing activation: after premium reaches +1R. The stop trails the highest premium, with a stop-level floor at entry premium. A gap can still produce a fill below the stop level.
+- The stop is checked against each completed 1-minute option candle; the high-water mark is updated after that candle, and the new trailing level applies from the next minute.
+- Position risk budget: 1% of current backtest capital. Whole lots are calculated from the estimated loss at the stop, including estimated slippage and charges, and capped by available capital. Signals are skipped if one lot exceeds the risk budget.
+- Fresh entries are skipped on Tuesdays. NIFTY weekly expiry is Tuesday, but if Tuesday is a trading holiday, NSE expiry can move to the previous trading day.
+- One open position at a time; no overnight holding. Forced square-off at/after 15:20 IST.
+
+## Execution-cost assumptions
+
+Backtest assumptions are configurable in `strategy_config.py`:
+- Brokerage: ₹20 per order.
+- Slippage: ₹0.75 per option unit per side on ordinary days; ₹1.50 on Tuesday.
+- NSE option transaction charge: 0.0355299% on premium turnover.
+- IPFT: ₹0.01 per crore and SEBI turnover fee ₹10 per crore.
+- STT: 0.15% on sell-side option premium (from 1 April 2026).
+- Stamp duty: 0.003% on buy-side premium.
+- GST: 18% on brokerage and applicable exchange/SEBI/IPFT charges.
+
+These are backtest estimates; compare every charge against the actual broker contract note and the rates effective on each trade date. Taxes and exchange rates can change.
+
+## Backtest report
+
+Run the backtest after downloading and generating 5-minute entry signals:
+
+```bash
+python strategy_engine.py
+python -u backtest_engine.py
+```
+
+The report prints in the terminal: net P&L, win rate, profit factor, expectancy, maximum drawdown, charges, slippage, missing 1-minute held-contract bars, expiry-day skipped signals, exit reasons, trade-by-trade fills and a first-half versus second-half performance split of the selected three-month window.
+
+This is a historical research/backtest implementation. It does not place live orders or manage live positions. No parameter should be considered validated until the results are checked for complete data coverage and performance in both halves of the test window.
