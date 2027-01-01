@@ -19,15 +19,12 @@ from strategy_config import (
     LAST_ENTRY_TIME as CONFIG_LAST_ENTRY_TIME,
     FORCED_SQUARE_OFF_TIME as CONFIG_FORCED_SQUARE_OFF_TIME,
     BROKERAGE_PER_ORDER,
-    SLIPPAGE_PER_SIDE,
-    EXPIRY_DAY_SLIPPAGE_PER_SIDE,
     NSE_OPTION_TXN_CHARGE_PCT,
     NSE_IPFT_PER_CRORE,
     SEBI_TURNOVER_FEE_PER_CRORE,
     STT_SELL_PCT,
     STAMP_DUTY_BUY_PCT,
     GST_RATE,
-    ADDITIONAL_EXPIRY_DATES,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -189,19 +186,6 @@ def build_contract_lookup(frame):
     }
 
 
-def slippage_per_unit(timestamp):
-    timestamp = pd.Timestamp(timestamp)
-    is_expiry_session = (
-        timestamp.weekday() == 1
-        or timestamp.date().isoformat() in ADDITIONAL_EXPIRY_DATES
-    )
-    return (
-        EXPIRY_DAY_SLIPPAGE_PER_SIDE
-        if is_expiry_session
-        else SLIPPAGE_PER_SIDE
-    )
-
-
 def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
     """Approximate NSE option levies using the same rates on every strategy."""
     buy_turnover = float(entry_fill_price) * int(quantity)
@@ -263,13 +247,12 @@ def run_backtest(signals, indicators, ce, pe):
     def close_position(exit_time, market_exit_price, exit_reason):
         nonlocal capital, position
         quantity = int(position["quantity"])
-        exit_slippage = slippage_per_unit(exit_time)
-        exit_fill = max(0.0, float(market_exit_price) - exit_slippage)
+        # Slippage is disabled: use the candle/bracket price without an
+        # additional adverse-price adjustment.
+        exit_fill = max(0.0, float(market_exit_price))
         entry_fill = float(position["entry_price"])
 
         gross_pnl = (exit_fill - entry_fill) * quantity
-        entry_slippage_cost = float(position["entry_slippage_per_unit"]) * quantity
-        exit_slippage_cost = exit_slippage * quantity
         charges = calculate_statutory_charges(entry_fill, exit_fill, quantity)
         net_pnl = gross_pnl - charges["total_charges"]
         capital += net_pnl
@@ -279,10 +262,6 @@ def run_backtest(signals, indicators, ce, pe):
             "exit_time": pd.Timestamp(exit_time),
             "exit_market_price": float(market_exit_price),
             "exit_price": exit_fill,
-            "exit_slippage_per_unit": exit_slippage,
-            "entry_slippage_cost": entry_slippage_cost,
-            "exit_slippage_cost": exit_slippage_cost,
-            "slippage_cost": entry_slippage_cost + exit_slippage_cost,
             **charges,
             "costs": charges["total_charges"],
             "gross_pnl": gross_pnl,
@@ -343,8 +322,7 @@ def run_backtest(signals, indicators, ce, pe):
                     pending_entry = None
                 else:
                     entry_market = float(entry_candle["open"])
-                    entry_slippage = slippage_per_unit(timestamp)
-                    entry_fill = entry_market + entry_slippage
+                    entry_fill = entry_market
                     budget = min(float(CAPITAL_PER_TRADE), max(0.0, capital))
                     lot_cost = entry_fill * int(NIFTY_LOT_SIZE)
                     lots = int(budget // lot_cost) if lot_cost > 0 else 0
@@ -366,7 +344,6 @@ def run_backtest(signals, indicators, ce, pe):
                             "stop_loss_price": entry_fill * (1.0 - STOP_LOSS_PCT),
                             "take_profit_price": entry_fill * (1.0 + TAKE_PROFIT_PCT),
                             "risk_reward_ratio": RISK_REWARD_RATIO,
-                            "entry_slippage_per_unit": entry_slippage,
                             "quantity": quantity,
                             "lots": lots,
                             "lot_size": int(NIFTY_LOT_SIZE),
@@ -489,7 +466,7 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
     print(f"Profit factor         : {profit_factor:.2f}", flush=True)
     print(f"Expectancy per trade  : ₹{results['net_pnl'].mean():,.2f}", flush=True)
     print(f"Maximum drawdown      : {max_drawdown:.2f}%", flush=True)
-    print(f"Modelled slippage     : ₹{results['slippage_cost'].sum():,.2f}", flush=True)
+    print("Slippage applied      : ₹0.00 (disabled in this backtest)", flush=True)
     print(f"Statutory fees/taxes  : ₹{results['costs'].sum():,.2f}", flush=True)
     print(f"Skipped signals       : {skipped_signals}", flush=True)
     print(f"Missing entry candles : {skipped_entry_candle}", flush=True)
@@ -524,13 +501,13 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
         "entry_price", "stop_loss_price", "take_profit_price",
         "selected_option_volume", "selected_option_volume_avg",
         "quantity", "exit_time", "exit_market_price", "exit_price", "exit_reason",
-        "slippage_cost", "costs", "net_pnl",
+        "costs", "net_pnl",
     ]].copy()
     for column in [
         "strike", "entry_market_price", "entry_price", "stop_loss_price",
         "take_profit_price", "selected_option_volume",
         "selected_option_volume_avg", "exit_market_price", "exit_price",
-        "slippage_cost", "costs", "net_pnl",
+        "costs", "net_pnl",
     ]:
         view[column] = pd.to_numeric(view[column], errors="coerce").round(2)
     print("\nTRADE-BY-TRADE RESULTS", flush=True)
@@ -555,7 +532,7 @@ def main():
     )
     print("If stop and target both touch in one 5-minute candle, stop is assumed first.")
     print(f"Capital per trade: ₹{CAPITAL_PER_TRADE:,.0f} | Lot size: {NIFTY_LOT_SIZE}")
-    print(f"Slippage: ₹{SLIPPAGE_PER_SIDE:.2f}/unit/side; expiry session: ₹{EXPIRY_DAY_SLIPPAGE_PER_SIDE:.2f}")
+    print("Execution assumption: no slippage adjustment; brokerage and statutory charges still apply.")
     print("Statutory costs: brokerage, NSE txn/IPFT, SEBI, STT, stamp duty and GST.")
     print(f"New entries before: {LAST_ENTRY_TIME} | Forced square-off: {FORCED_SQUARE_OFF_TIME}")
     print("No live orders are placed.")

@@ -3,12 +3,12 @@ import pandas as pd
 
 from strategy_config import (
     CAPITAL_PER_TRADE, STOP_LOSS_PCT, TAKE_PROFIT_PCT, RISK_REWARD_RATIO,
-    CANDLE_TIMEFRAME_MINUTES, SLIPPAGE_PER_SIDE, EXPIRY_DAY_SLIPPAGE_PER_SIDE,
+    CANDLE_TIMEFRAME_MINUTES,
 )
 from strategy_engine import _select_100_otm_rows, SPOT_FILE, CE_FILE, PE_FILE
 from backtest_engine import (
     build_contract_lookup, calculate_statutory_charges, next_candle_time,
-    resolve_bracket_exit, slippage_per_unit,
+    resolve_bracket_exit, run_backtest,
 )
 
 
@@ -77,13 +77,48 @@ class TestFixedRiskRewardExits(unittest.TestCase):
         )
 
 
-class TestExecutionAssumptions(unittest.TestCase):
+class TestNoSlippageExecution(unittest.TestCase):
+    def test_entry_and_exit_fills_equal_candle_model_prices(self):
+        signal_time = pd.Timestamp("2026-12-30 09:15:00")
+        entry_time = pd.Timestamp("2026-12-30 09:20:00")
+        exit_time = pd.Timestamp("2026-12-30 09:25:00")
+
+        signals = pd.DataFrame([{
+            "timestamp": signal_time,
+            "SIGNAL": "BUY_SIGNAL",
+            "SELECTED_STRIKE": 25100.0,
+            "SELECTED_OPTION_VOLUME": 250.0,
+            "SELECTED_OPTION_VOLUME_AVG": 200.0,
+        }])
+        indicators = pd.DataFrame({"timestamp": [signal_time, entry_time, exit_time]})
+        ce = pd.DataFrame([
+            {"timestamp": entry_time, "strike_key": 25100.0, "strike": 25100.0,
+             "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0},
+            {"timestamp": exit_time, "strike_key": 25100.0, "strike": 25100.0,
+             "open": 100.0, "high": 165.0, "low": 99.0, "close": 160.0},
+        ])
+        pe = pd.DataFrame(columns=["timestamp", "strike_key", "strike", "open", "high", "low", "close"])
+
+        trades, skipped, missing_entry, insufficient_capital = run_backtest(
+            signals, indicators, ce, pe
+        )
+        self.assertEqual(len(trades), 1)
+        trade = trades.iloc[0]
+        self.assertEqual(float(trade["entry_market_price"]), 100.0)
+        self.assertEqual(float(trade["entry_price"]), 100.0)
+        self.assertEqual(float(trade["exit_market_price"]), 160.0)
+        self.assertEqual(float(trade["exit_price"]), 160.0)
+
+        # Brokerage/statutory fees still reduce P&L even though no slippage is applied.
+        self.assertGreater(float(trade["costs"]), 0.0)
+        expected_net = (160.0 - 100.0) * int(trade["quantity"]) - float(trade["costs"])
+        self.assertAlmostEqual(float(trade["net_pnl"]), expected_net)
+        self.assertEqual((skipped, missing_entry, insufficient_capital), (0, 0, 0))
+
+
+class TestExecutionCharges(unittest.TestCase):
     def test_fixed_capital_allocation(self):
         self.assertEqual(CAPITAL_PER_TRADE, 10000)
-
-    def test_normal_and_expiry_slippage(self):
-        self.assertAlmostEqual(slippage_per_unit(pd.Timestamp("2026-12-30 10:00")), SLIPPAGE_PER_SIDE)
-        self.assertAlmostEqual(slippage_per_unit(pd.Timestamp("2026-12-29 10:00")), EXPIRY_DAY_SLIPPAGE_PER_SIDE)
 
     def test_statutory_charge_helper_returns_positive_costs(self):
         costs = calculate_statutory_charges(100.0, 110.0, 65)

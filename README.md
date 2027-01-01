@@ -34,14 +34,14 @@ The signal candle is labelled by its opening timestamp. After that 5-minute NIFT
 
 ## Exit management — fixed 1:3 risk/reward
 
-The stop and target are based on the option premium paid at entry, including modeled entry slippage:
+The stop and target are based on the entry candle's modeled fill price. Slippage is deliberately disabled in this experiment:
 
 - Stop-loss: 20% below entry premium (1R).
 - Profit target: 60% above entry premium (3R).
 - Both stop and target are monitored using the held absolute option contract's 5-minute OHLC.
 - If the candle OPEN has gapped through a level, the backtest uses that OPEN as the market exit price.
 - If both barriers fall inside the same 5-minute candle range and its OPEN is between them, the stop is assumed to have occurred first. OHLC data cannot reveal the path inside the bar.
-- Exit slippage and configured statutory charges are applied to the exit fill.
+- Brokerage and configured statutory charges are applied to each completed trade. No adverse slippage adjustment is applied to entry or exit fills.
 - Open positions are force-closed at/after 15:20 IST and are never carried overnight.
 - If the held contract has a missing 5-minute candle, the backtest exits at the last recorded close and labels it as a data-gap exit.
 
@@ -54,14 +54,14 @@ A 1:3 gross price-level ratio does not guarantee a 1:3 net result after slippage
 - NIFTY lot-size assumption: 65; verify against the dated contract master for each tested period.
 - Last new signal: before 15:00 IST; forced square-off: 15:20 IST.
 - Brokerage: ₹20 per order.
-- Slippage: ₹0.75 per option unit per side on ordinary sessions; ₹1.50 per unit per side on Tuesday expiry and configured holiday-shifted expiry sessions.
+- Slippage: disabled (₹0 applied). Entries use the next option candle OPEN; exits use the bracket price or gap candle OPEN.
 - NSE option transaction charge: 0.0355299%.
 - IPFT: ₹0.01 per crore; SEBI turnover fee: ₹10 per crore.
 - STT: 0.15% of sell-side option premium.
 - Stamp duty: 0.003% of buy-side option premium.
 - GST: 18% on brokerage and applicable exchange/SEBI/IPFT charges.
 
-These are modeled estimates. Reconcile them against broker contract notes and the rates applicable on each trade date.
+These statutory charge rates are modeled estimates. Reconcile them against broker contract notes and the rates applicable on each trade date. Since slippage is disabled, this backtest will overstate achievable real-world execution P&L; use it as a no-slippage comparison, not as a live-trading forecast.
 
 ## Data workflow
 

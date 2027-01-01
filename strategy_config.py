@@ -31,10 +31,8 @@ CAPITAL_PER_TRADE = 10000
 LAST_ENTRY_TIME = "15:00"
 FORCED_SQUARE_OFF_TIME = "15:20"
 
-# Shared NSE option execution-cost assumptions.
+# Brokerage and statutory charge assumptions. Slippage is not modelled.
 BROKERAGE_PER_ORDER = 20.0
-SLIPPAGE_PER_SIDE = 0.75
-EXPIRY_DAY_SLIPPAGE_PER_SIDE = 1.50
 
 NSE_OPTION_TXN_CHARGE_PCT = 0.000355299
 NSE_IPFT_PER_CRORE = 0.01
@@ -42,13 +40,5 @@ SEBI_TURNOVER_FEE_PER_CRORE = 10.0
 STT_SELL_PCT = 0.0015
 STAMP_DUTY_BUY_PCT = 0.00003
 GST_RATE = 0.18
-
-# Tuesday expiry and known holiday-shifted expiry dates receive higher
-# modeled slippage; this list does not block entries.
-ADDITIONAL_EXPIRY_DATES = (
-    "2026-10-19",
-    "2026-11-09",
-    "2026-11-23",
-)
 
 DEFAULT_LOOKBACK_MONTHS = 3
