@@ -47,7 +47,7 @@ Bullish CE entry:
 
 Bearish PE entry uses the opposite SuperTrend, EMA, HMA, MACD and RSI directions, with ADX > 20 and the same 0.5% intraday range gate.
 
-A signal is generated only when full alignment transitions from false to true. The signal candle is labelled by its opening time; entry is at the first available 1-minute option OPEN at or after five minutes later.
+A signal is generated only when full alignment transitions from false to true and a qualifying listed option strike is present in the 5-minute option history. The signal candle is labelled by its opening time; entry is at the exact next 5-minute option OPEN (the 1-minute bar with timestamp signal time + 5 minutes). If that exact contract candle is unavailable, the entry is skipped rather than filled late.
 
 ## Strike selection from India VIX
 
@@ -67,6 +67,7 @@ This is a volatility-scaled proxy, not an option delta calculation. Delta-based 
 - Trailing stop distance: the same ATR-derived percentage.
 - Trailing activation: after premium reaches +1R. The stop trails the highest premium, with a stop-level floor at entry premium. A gap can still produce a fill below the stop level.
 - The stop is checked against each completed 1-minute option candle; the high-water mark is updated after that candle, and the new trailing level applies from the next minute.
+- If a held absolute contract has no 1-minute candle at a timestamp in the backtest timeline, the position is closed conservatively at the last recorded close and labelled `DATA GAP EXIT`. This avoids leaving an open position unmanaged through a missing-price interval.
 - Position risk budget: 1% of current backtest capital. Whole lots are calculated from the estimated loss at the stop, including estimated slippage and charges, and capped by available capital. Signals are skipped if one lot exceeds the risk budget.
 - Fresh entries are skipped on Tuesdays and on known Q4-2026 holiday-adjusted expiry sessions: 19 October, 9 November and 23 November. NSE weekly expiry is Tuesday, but if Tuesday is a trading holiday, expiry moves to the previous trading day. Update `ADDITIONAL_EXPIRY_SKIP_DATES` when backtesting another date range.
 - One open position at a time; no overnight holding. Forced square-off at/after 15:20 IST.
