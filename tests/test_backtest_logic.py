@@ -131,18 +131,27 @@ class TestResearchFeatures(unittest.TestCase):
     def test_atr_expansion_ratio_is_calculated_without_lookahead(self):
         times = pd.date_range("2026-10-01 09:15:00", periods=60, freq="5min")
         close = np.linspace(25000.0, 25060.0, len(times))
+        width = np.linspace(5.0, 25.0, len(times))
         frame = pd.DataFrame({
             "datetime": times,
-            "high": close + 10.0,
-            "low": close - 10.0,
+            "high": close + width,
+            "low": close - width,
             "close": close,
         })
         features = calculate_atr_expansion(frame)
         valid = features["ATR_EXPANSION_RATIO"].dropna()
         self.assertFalse(valid.empty)
         self.assertTrue(np.isfinite(valid.to_numpy()).all())
-        # The reference is only populated after the ATR warm-up plus 20 prior ATRs.
-        self.assertTrue(features["ATR_EXPANSION_REFERENCE"].first_valid_index() >= 34)
+        # ATR starts at index 13; the reference first has 20 prior ATR values at index 33.
+        first_reference = features["ATR_EXPANSION_REFERENCE"].first_valid_index()
+        self.assertGreaterEqual(first_reference, 33)
+        expected_prior_median = features["SPOT_ATR_14"].iloc[
+            first_reference - 20:first_reference
+        ].median()
+        self.assertAlmostEqual(
+            features["ATR_EXPANSION_REFERENCE"].iloc[first_reference],
+            expected_prior_median,
+        )
 
     def test_opening_range_breakout_only_after_full_30_minutes(self):
         times = pd.date_range("2026-10-01 09:15:00", periods=8, freq="5min")
