@@ -181,7 +181,7 @@ def get_volatility_stop_pct(entry_price, option_candle):
     """Derive risk distance from the held option's preceding 1-minute ATR."""
     atr = pd.to_numeric(option_candle.get("OPTION_ATR_1M"), errors="coerce")
     if pd.isna(atr) or float(atr) <= 0 or entry_price <= 0:
-        return OPTION_STOP_MIN_PCT, False
+        return np.nan, False
     raw_pct = OPTION_ATR_MULTIPLIER * float(atr) / float(entry_price)
     return float(np.clip(raw_pct, OPTION_STOP_MIN_PCT, OPTION_STOP_MAX_PCT)), True
 
@@ -297,6 +297,7 @@ def run_backtest(signals, indicators, ce, pe):
     trades = []
     skipped_signals = 0
     skipped_expiry_signals = 0
+    skipped_no_atr = 0
 
     def close_position(exit_time, market_exit_price, exit_reason):
         nonlocal capital, position
@@ -388,6 +389,16 @@ def run_backtest(signals, indicators, ce, pe):
                         entry_slippage = slippage_per_unit(timestamp)
                         entry_price = raw_entry_price + entry_slippage
                         risk_pct, atr_available = get_volatility_stop_pct(entry_price, entry_row)
+                        if not atr_available:
+                            skipped_no_atr += 1
+                            skipped_signals += 1
+                            pending_entry = None
+                            print(
+                                f"Skipped {option_type} {strike_key:g} at {timestamp}: "
+                                "not enough consecutive one-minute option candles to calculate ATR.",
+                                flush=True,
+                            )
+                            continue
 
                         risk_budget = max(0.0, float(capital)) * RISK_PER_TRADE_PCT
                         estimated_stop_market = entry_price * (1.0 - risk_pct)
@@ -508,7 +519,7 @@ def run_backtest(signals, indicators, ce, pe):
             "DATA END",
         )
 
-    return pd.DataFrame(trades), skipped_signals, skipped_expiry_signals
+    return pd.DataFrame(trades), skipped_signals, skipped_expiry_signals, skipped_no_atr
 
 
 def _period_metrics(frame):
@@ -526,7 +537,7 @@ def _period_metrics(frame):
     }
 
 
-def report(results, skipped_signals, skipped_expiry_signals, window_start, window_end):
+def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, window_start, window_end):
     """Print terminal-only performance, cost, trade and half-window reports."""
     print("\n" + "=" * 100, flush=True)
     print("NIFTY OPTIONS BACKTEST — FINAL RESULTS", flush=True)
@@ -537,6 +548,7 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
         print("Completed trades         : 0", flush=True)
         print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
         print(f"Expiry signals skipped   : {skipped_expiry_signals}", flush=True)
+        print(f"Skipped: ATR unavailable : {skipped_no_atr}", flush=True)
         print("Net P&L                  : ₹0.00", flush=True)
         print("\nNo completed trades were generated.", flush=True)
         return
@@ -563,7 +575,6 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
 
     total_fees = float(results["costs"].sum())
     total_slippage = float(results["slippage_cost"].sum())
-    fallback_count = int(results["atr_stop_fallback"].fillna(False).astype(bool).sum())
     trades_with_missing = int((results["missing_candle_count"].fillna(0) > 0).sum())
     total_missing_bars = int(results["missing_candle_count"].fillna(0).sum())
 
@@ -581,9 +592,10 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
     print(f"Statutory fees/taxes     : ₹{total_fees:,.2f}", flush=True)
     print(f"Trades with missing 1m bars: {trades_with_missing}", flush=True)
     print(f"Total missing contract minutes: {total_missing_bars}", flush=True)
-    print(f"ATR fallback to 15% floor: {fallback_count} trades", flush=True)
-    print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
+    print("ATR fallback trades     : 0 (missing-ATR trades are skipped)", flush=True)
+    print(f"Skipped entries          : {skipped_signals}", flush=True)
     print(f"Skipped expiry signals   : {skipped_expiry_signals}", flush=True)
+    print(f"Skipped: ATR unavailable : {skipped_no_atr}", flush=True)
     if total_missing_bars:
         print(
             "WARNING: Stop management could not be checked during missing held-contract minutes.",
@@ -678,11 +690,12 @@ def main():
 
     signals, indicators, ce, pe = load_inputs()
     print(f"\nValid entry signals after quiet-day filter: {len(signals)}", flush=True)
-    results, skipped, skipped_expiry = run_backtest(signals, indicators, ce, pe)
+    results, skipped, skipped_expiry, skipped_no_atr = run_backtest(signals, indicators, ce, pe)
     report(
         results,
         skipped,
         skipped_expiry,
+        skipped_no_atr,
         indicators["timestamp"].min(),
         indicators["timestamp"].max(),
     )
