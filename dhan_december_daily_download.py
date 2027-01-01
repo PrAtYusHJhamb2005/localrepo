@@ -125,13 +125,17 @@ def resolve_india_vix_security_id() -> str:
     ].copy()
 
     if "SEM_SEGMENT" in candidates.columns:
-        candidates = candidates[
+        index_rows = candidates[
             candidates["SEM_SEGMENT"].astype(str).str.upper().isin({"I", "IDX_I"})
         ]
+        if not index_rows.empty:
+            candidates = index_rows
     if "SEM_INSTRUMENT_NAME" in candidates.columns:
-        candidates = candidates[
-            candidates["SEM_INSTRUMENT_NAME"].astype(str).str.upper().isin({"INDEX", "INDEX"})
+        index_rows = candidates[
+            candidates["SEM_INSTRUMENT_NAME"].astype(str).str.upper().eq("INDEX")
         ]
+        if not index_rows.empty:
+            candidates = index_rows
 
     ids = sorted(
         candidates["SEM_SMST_SECURITY_ID"].dropna().astype(str).str.strip().unique().tolist()
