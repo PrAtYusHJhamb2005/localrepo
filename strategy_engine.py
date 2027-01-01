@@ -10,6 +10,14 @@ from strategy_config import (
     QUIET_DAY_RANGE_MIN_PCT,
     VIX_EXPECTED_MOVE_FRACTION,
     TRADING_DAYS_PER_YEAR,
+    STRATEGY_EXPERIMENT,
+    USE_DMI_CONFIRMATION,
+    USE_ATR_EXPANSION_FILTER,
+    USE_OPENING_RANGE_BREAKOUT,
+    SPOT_ATR_PERIOD,
+    ATR_EXPANSION_LOOKBACK,
+    ATR_EXPANSION_MIN_RATIO,
+    OPENING_RANGE_MINUTES,
 )
 
 # =====================================================
@@ -462,6 +470,68 @@ def calculate_adx(df):
 # 7. CALCULATE INDICATORS AND CREATE SIGNALS
 # =====================================================
 
+
+def calculate_atr_expansion(df):
+    """Return 5-minute spot ATR(14) and its ratio to the prior 20-ATR median."""
+    previous_close = df["close"].shift(1)
+    true_range = pd.concat(
+        [
+            df["high"] - df["low"],
+            (df["high"] - previous_close).abs(),
+            (df["low"] - previous_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    atr = true_range.ewm(
+        alpha=1.0 / SPOT_ATR_PERIOD,
+        min_periods=SPOT_ATR_PERIOD,
+        adjust=False,
+    ).mean()
+    # Shift first: the current ATR is never part of its own comparison baseline.
+    prior_median = atr.shift(1).rolling(
+        ATR_EXPANSION_LOOKBACK,
+        min_periods=ATR_EXPANSION_LOOKBACK,
+    ).median()
+    ratio = atr / prior_median.replace(0, np.nan)
+    return pd.DataFrame({
+        "SPOT_ATR_14": atr,
+        "ATR_EXPANSION_REFERENCE": prior_median,
+        "ATR_EXPANSION_RATIO": ratio,
+        "ATR_EXPANSION_ACTIVE": ratio >= ATR_EXPANSION_MIN_RATIO,
+    }, index=df.index)
+
+
+def calculate_opening_range_features(df):
+    """Build a completed first-30-minute range from six 5-minute bars."""
+    timestamps = df["datetime"]
+    session_start = timestamps.dt.normalize() + pd.Timedelta(hours=9, minutes=15)
+    range_end = session_start + pd.Timedelta(minutes=OPENING_RANGE_MINUTES)
+    in_opening_range = (timestamps >= session_start) & (timestamps < range_end)
+
+    session_dates = timestamps.dt.date
+    opening_high_by_day = df.loc[in_opening_range].groupby(
+        session_dates.loc[in_opening_range]
+    )["high"].max()
+    opening_low_by_day = df.loc[in_opening_range].groupby(
+        session_dates.loc[in_opening_range]
+    )["low"].min()
+    bars_by_day = in_opening_range.groupby(session_dates).transform("sum")
+
+    required_bars = int(np.ceil(OPENING_RANGE_MINUTES / 5.0))
+    opening_high = session_dates.map(opening_high_by_day)
+    opening_low = session_dates.map(opening_low_by_day)
+    ready = (timestamps >= range_end) & (bars_by_day >= required_bars)
+
+    return pd.DataFrame({
+        "OPENING_RANGE_HIGH": opening_high,
+        "OPENING_RANGE_LOW": opening_low,
+        "OPENING_RANGE_BARS": bars_by_day,
+        "OPENING_RANGE_READY": ready,
+        "OPENING_RANGE_BREAKOUT_BULLISH": ready & (df["close"] > opening_high),
+        "OPENING_RANGE_BREAKOUT_BEARISH": ready & (df["close"] < opening_low),
+    }, index=df.index)
+
+
 def calculate_strategy(spot):
 
     df = spot.copy()
@@ -476,6 +546,13 @@ def calculate_strategy(spot):
     df["VOLATILITY_ACTIVE"] = (
         df["INTRADAY_RANGE_PCT"] >= QUIET_DAY_RANGE_MIN_PCT
     )
+
+    # Always calculate diagnostic features. STRATEGY_EXPERIMENT decides
+    # whether each feature gates entries, keeping experiments comparable.
+    atr_expansion = calculate_atr_expansion(df)
+    df = pd.concat([df, atr_expansion], axis=1)
+    opening_range = calculate_opening_range_features(df)
+    df = pd.concat([df, opening_range], axis=1)
 
     print("\nCalculating Supertrend 10,2...")
 
@@ -509,6 +586,16 @@ def calculate_strategy(spot):
 
     df = calculate_adx(df)
     df["ADX_STRONG"] = df["ADX"] > ADX_MINIMUM
+    df["DMI_BULLISH"] = (
+        df["PLUS_DI"].notna()
+        & df["MINUS_DI"].notna()
+        & (df["PLUS_DI"] > df["MINUS_DI"])
+    )
+    df["DMI_BEARISH"] = (
+        df["PLUS_DI"].notna()
+        & df["MINUS_DI"].notna()
+        & (df["MINUS_DI"] > df["PLUS_DI"])
+    )
 
     # -----------------------------------------------
     # TREND CONDITIONS
@@ -547,6 +634,10 @@ def calculate_strategy(spot):
         & df["MACD_SIGNAL"].notna()
         & df["RSI_14"].notna()
         & df["ADX"].notna()
+        & (
+            df["ATR_EXPANSION_RATIO"].notna()
+            if USE_ATR_EXPANSION_FILTER else True
+        )
     )
 
     # -----------------------------------------------
@@ -562,6 +653,12 @@ def calculate_strategy(spot):
         & df["RSI_BULLISH"]
         & df["ADX_STRONG"]
         & df["VOLATILITY_ACTIVE"]
+        & (df["DMI_BULLISH"] if USE_DMI_CONFIRMATION else True)
+        & (df["ATR_EXPANSION_ACTIVE"] if USE_ATR_EXPANSION_FILTER else True)
+        & (
+            df["OPENING_RANGE_BREAKOUT_BULLISH"]
+            if USE_OPENING_RANGE_BREAKOUT else True
+        )
     )
 
     # -----------------------------------------------
@@ -577,6 +674,12 @@ def calculate_strategy(spot):
         & df["RSI_BEARISH"]
         & df["ADX_STRONG"]
         & df["VOLATILITY_ACTIVE"]
+        & (df["DMI_BEARISH"] if USE_DMI_CONFIRMATION else True)
+        & (df["ATR_EXPANSION_ACTIVE"] if USE_ATR_EXPANSION_FILTER else True)
+        & (
+            df["OPENING_RANGE_BREAKOUT_BEARISH"]
+            if USE_OPENING_RANGE_BREAKOUT else True
+        )
     )
 
     # -----------------------------------------------
@@ -765,6 +868,14 @@ def main():
         f"rounded to {NIFTY_STRIKE_STEP}-point strikes."
     )
     print(f"Quiet-day filter: cumulative NIFTY range >= {QUIET_DAY_RANGE_MIN_PCT:.2%}.")
+    print(f"Research experiment: {STRATEGY_EXPERIMENT}")
+    print(
+        "Optional gates: "
+        f"DMI={USE_DMI_CONFIRMATION}, "
+        f"ATR expansion={USE_ATR_EXPANSION_FILTER} "
+        f"(ratio >= {ATR_EXPANSION_MIN_RATIO:.2f}), "
+        f"opening-range breakout={USE_OPENING_RANGE_BREAKOUT}."
+    )
     print("This script generates entry signals only.")
     print("Stop-loss/target/trailing exits are simulated by backtest_engine.py using 1-minute option data.")
 
@@ -850,6 +961,9 @@ def main():
     print("Total executable signals:", len(signals))
     print("Signals skipped: no qualifying strike candle:", missing_strike_signals)
     print("Volatility-active candles:", int(combined["VOLATILITY_ACTIVE"].sum()))
+    print("DMI bullish / bearish candles:", int(combined["DMI_BULLISH"].sum()), "/", int(combined["DMI_BEARISH"].sum()))
+    print("ATR expansion-active candles:", int(combined["ATR_EXPANSION_ACTIVE"].sum()))
+    print("Opening-range ready candles:", int(combined["OPENING_RANGE_READY"].sum()))
     print("VIX history available:", int(combined["VIX_CLOSE"].notna().sum()))
     print(
         "Median selected OTM distance (points):",
