@@ -669,9 +669,10 @@ def _select_vix_scaled_rows(options, spot_ref, side):
             "Check VIX history and ensure the rolling option dataset covers enough offsets."
         )
 
+    # VIX_CLOSE and EXPECTED_MOVE_1D already live in the left-hand NIFTY frame.
+    # Return only selected contract fields to prevent duplicate _x/_y columns.
     return df[[
-        "datetime", "close", "strike", "VIX_CLOSE",
-        "EXPECTED_MOVE_1D", "OTM_DISTANCE_POINTS"
+        "datetime", "close", "strike", "OTM_DISTANCE_POINTS"
     ]].drop_duplicates("datetime", keep="last")
 
 
