@@ -61,14 +61,14 @@ This is a volatility-scaled proxy, not an option delta calculation. Delta-based 
 
 ## Risk management and position size
 
-- No fixed profit target. Open positions are managed by the trailing stop and intraday square-off.
+- No fixed profit target by default. Open positions are managed by the trailing stop and intraday square-off. An optional +100% target can be enabled by setting `USE_FIXED_PROFIT_TARGET = True` in `strategy_config.py`; its level is `FIXED_PROFIT_TARGET_PCT = 1.00`.
 - Option ATR: Wilder-style ATR(14) calculated from the held contract's own earlier 1-minute candles.
 - Initial stop distance: 1.5 × option ATR / entry premium, clamped between 15% and 30%.
 - Trailing stop distance: the same ATR-derived percentage.
 - Trailing activation: after premium reaches +1R. The stop trails the highest premium, with a stop-level floor at entry premium. A gap can still produce a fill below the stop level.
 - The stop is checked against each completed 1-minute option candle; the high-water mark is updated after that candle, and the new trailing level applies from the next minute.
 - Position risk budget: 1% of current backtest capital. Whole lots are calculated from the estimated loss at the stop, including estimated slippage and charges, and capped by available capital. Signals are skipped if one lot exceeds the risk budget.
-- Fresh entries are skipped on Tuesdays. NIFTY weekly expiry is Tuesday, but if Tuesday is a trading holiday, NSE expiry can move to the previous trading day.
+- Fresh entries are skipped on Tuesdays and on known Q4-2026 holiday-adjusted expiry sessions: 19 October, 9 November and 23 November. NSE weekly expiry is Tuesday, but if Tuesday is a trading holiday, expiry moves to the previous trading day. Update `ADDITIONAL_EXPIRY_SKIP_DATES` when backtesting another date range.
 - One open position at a time; no overnight holding. Forced square-off at/after 15:20 IST.
 
 ## Execution-cost assumptions
