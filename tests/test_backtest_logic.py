@@ -192,7 +192,7 @@ class TestExpiryAndVolatilityLabels(unittest.TestCase):
     def test_volatility_regime_classification(self):
         self.assertEqual(classify_volatility_regime(np.nan), "UNKNOWN")
         self.assertEqual(classify_volatility_regime(0.90), "LOW")
-        self.assertEqual(classify_volatility_regime(1.05), "NORMAL")
+        self.assertEqual(classify_volatility_regime(1.05), "MEDIUM")
         self.assertEqual(classify_volatility_regime(1.25), "HIGH")
 
 
