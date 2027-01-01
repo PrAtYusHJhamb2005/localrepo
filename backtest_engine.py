@@ -1,7 +1,7 @@
-"""Backtest the 5-minute NIFTY entry / 1-minute option MACD exit strategy.
+"""Backtest 1-minute NIFTY signals with 1-minute option execution and a 1:5 bracket.
 
-No live orders are placed. No fixed stop-loss, profit target, trailing stop,
-or predefined risk/reward ratio is applied.
+No live orders are placed. Stop/target collisions inside the same minute are
+resolved conservatively by assuming the stop was hit first.
 """
 
 import numpy as np
@@ -9,9 +9,9 @@ import pandas as pd
 from pathlib import Path
 
 from strategy_config import (
-    OPTION_MACD_FAST,
-    OPTION_MACD_SLOW,
-    OPTION_MACD_SIGNAL,
+    STOP_LOSS_PCT,
+    TAKE_PROFIT_PCT,
+    RISK_REWARD_RATIO,
     NIFTY_LOT_SIZE,
     INITIAL_CAPITAL,
     CAPITAL_PER_TRADE,
@@ -88,42 +88,26 @@ def prepare(df, name, keep_multiple_strikes=False):
     return df
 
 
-def add_option_macd_crosses(frame):
-    """Calculate MACD cross events separately for each strike and session.
+def resolve_bracket_exit(candle, stop_price, target_price):
+    """Return (market exit price, reason) for a long option premium position.
 
-    A CE exits on a MACD cross below its signal line; a PE exits on a cross
-    above. MACD is calculated from the held option's own 1-minute closes.
+    The stop is checked before the target when both are touched in one candle.
+    OHLC data cannot reveal the intraminute path, so stop-first is conservative.
+    A gap through either level is filled at the candle OPEN.
     """
-    df = frame.sort_values(["strike_key", "timestamp"]).reset_index(drop=True).copy()
-    df["session_date"] = df["timestamp"].dt.date
-    grouping = ["strike_key", "session_date"]
-    df["segment"] = df.groupby(grouping)["timestamp"].transform(
-        lambda values: values.diff().ne(pd.Timedelta(minutes=1)).cumsum()
-    )
+    open_price = float(candle["open"])
+    high_price = float(candle["high"])
+    low_price = float(candle["low"])
 
-    df["MACD_LINE_1M"] = np.nan
-    df["MACD_SIGNAL_1M"] = np.nan
-    df["MACD_CROSS_DOWN_1M"] = False
-    df["MACD_CROSS_UP_1M"] = False
-
-    for _, row_indices in df.groupby(grouping + ["segment"], sort=False).groups.items():
-        closes = pd.to_numeric(df.loc[row_indices, "close"], errors="coerce")
-        fast = closes.ewm(span=OPTION_MACD_FAST, adjust=False).mean()
-        slow = closes.ewm(span=OPTION_MACD_SLOW, adjust=False).mean()
-        macd_line = fast - slow
-        macd_signal = macd_line.ewm(span=OPTION_MACD_SIGNAL, adjust=False).mean()
-        difference = macd_line - macd_signal
-
-        df.loc[row_indices, "MACD_LINE_1M"] = macd_line.to_numpy()
-        df.loc[row_indices, "MACD_SIGNAL_1M"] = macd_signal.to_numpy()
-        df.loc[row_indices, "MACD_CROSS_DOWN_1M"] = (
-            difference.shift(1).ge(0) & difference.lt(0)
-        ).fillna(False).to_numpy()
-        df.loc[row_indices, "MACD_CROSS_UP_1M"] = (
-            difference.shift(1).le(0) & difference.gt(0)
-        ).fillna(False).to_numpy()
-
-    return df
+    if open_price <= stop_price:
+        return open_price, "STOP LOSS (1R)"
+    if open_price >= target_price:
+        return open_price, "TAKE PROFIT (5R)"
+    if low_price <= stop_price:
+        return float(stop_price), "STOP LOSS (1R)"
+    if high_price >= target_price:
+        return float(target_price), "TAKE PROFIT (5R)"
+    return None
 
 
 def load_inputs():
@@ -170,8 +154,6 @@ def load_inputs():
 
     ce = prepare(ce_raw, "1-MINUTE CE HISTORY", keep_multiple_strikes=True)
     pe = prepare(pe_raw, "1-MINUTE PE HISTORY", keep_multiple_strikes=True)
-    ce = add_option_macd_crosses(ce)
-    pe = add_option_macd_crosses(pe)
 
     signals = signals[signals["SIGNAL"].isin(["BUY_SIGNAL", "SHORT_SIGNAL"])].copy()
     signals["SELECTED_STRIKE"] = pd.to_numeric(
@@ -181,7 +163,7 @@ def load_inputs():
     signals["SELECTED_STRIKE"] = signals["SELECTED_STRIKE"].round(2)
 
     print(
-        f"Option execution/exit data: 1-minute | CE rows: {len(ce):,} | "
+        f"Option execution/SL/target data: 1-minute | CE rows: {len(ce):,} | "
         f"PE rows: {len(pe):,}",
         flush=True,
     )
@@ -268,14 +250,13 @@ def run_backtest(signals, indicators, ce, pe):
     capital = float(INITIAL_CAPITAL)
     position = None
     pending_entry = None
-    pending_exit = None
     trades = []
     skipped_signals = 0
     skipped_entry_candle = 0
     skipped_capital = 0
 
     def close_position(exit_time, market_exit_price, exit_reason):
-        nonlocal capital, position, pending_exit
+        nonlocal capital, position
         quantity = int(position["quantity"])
         exit_slippage = slippage_per_unit(exit_time)
         exit_fill = max(0.0, float(market_exit_price) - exit_slippage)
@@ -310,7 +291,6 @@ def run_backtest(signals, indicators, ce, pe):
             flush=True,
         )
         position = None
-        pending_exit = None
 
     for timestamp in timeline:
         session_date = pd.Timestamp(timestamp).date()
@@ -341,18 +321,8 @@ def run_backtest(signals, indicators, ce, pe):
             pending_entry = None
             continue
 
-        # A MACD cross is confirmed at candle close and exits at the next
-        # available 1-minute OPEN of the same absolute contract.
-        if position is not None and pending_exit is not None:
-            if timestamp > pending_exit["signal_time"]:
-                exit_candle = get_option_candle(
-                    position["option"], timestamp, position["strike_key"]
-                )
-                if exit_candle is not None:
-                    close_position(timestamp, float(exit_candle["open"]), pending_exit["reason"])
-
-        # Entry is exactly the next 5-minute option candle OPEN after the
-        # completed 5-minute NIFTY signal candle.
+        # Entry follows a completed 1-minute NIFTY signal candle and uses
+        # the exact next 1-minute OPEN of the selected absolute option contract.
         if position is None and pending_entry is not None:
             if timestamp > pending_entry["execution_time"]:
                 skipped_signals += 1
@@ -388,6 +358,9 @@ def run_backtest(signals, indicators, ce, pe):
                             "entry_time": timestamp,
                             "entry_market_price": entry_market,
                             "entry_price": entry_fill,
+                            "stop_loss_price": entry_fill * (1.0 - STOP_LOSS_PCT),
+                            "take_profit_price": entry_fill * (1.0 + TAKE_PROFIT_PCT),
+                            "risk_reward_ratio": RISK_REWARD_RATIO,
                             "entry_slippage_per_unit": entry_slippage,
                             "quantity": quantity,
                             "lots": lots,
@@ -414,29 +387,20 @@ def run_backtest(signals, indicators, ce, pe):
             else:
                 position["last_candle_time"] = timestamp
                 position["last_candle_close"] = float(held_candle["close"])
-                if pending_exit is None:
-                    cross_column = (
-                        "MACD_CROSS_DOWN_1M"
-                        if position["option"] == "CE"
-                        else "MACD_CROSS_UP_1M"
-                    )
-                    if bool(held_candle[cross_column]):
-                        pending_exit = {
-                            "signal_time": timestamp,
-                            "reason": "1-MINUTE OPTION MACD REVERSAL",
-                        }
-                        print(
-                            f"MACD reversal for {position['option']} {position['strike']:g} "
-                            f"at {timestamp}; exit at next same-contract 1m OPEN.",
-                            flush=True,
-                        )
+                bracket_exit = resolve_bracket_exit(
+                    held_candle,
+                    position["stop_loss_price"],
+                    position["take_profit_price"],
+                )
+                if bracket_exit is not None:
+                    market_exit_price, exit_reason = bracket_exit
+                    close_position(timestamp, market_exit_price, exit_reason)
 
         current_signal = signal_lookup.get(timestamp)
         if (
             current_signal is not None
             and position is None
             and pending_entry is None
-            and pending_exit is None
             and timestamp.time() < LAST_ENTRY_TIME
         ):
             signal_type = str(current_signal["SIGNAL"])
@@ -444,7 +408,7 @@ def run_backtest(signals, indicators, ce, pe):
             strike = float(current_signal["SELECTED_STRIKE"])
             pending_entry = {
                 "signal_time": timestamp,
-                "execution_time": timestamp + pd.Timedelta(minutes=5),
+                "execution_time": timestamp + pd.Timedelta(minutes=1),
                 "signal_type": signal_type,
                 "option": side,
                 "strike_key": round(strike, 2),
@@ -480,7 +444,7 @@ def period_metrics(frame):
 
 def report(results, skipped_signals, skipped_entry_candle, skipped_capital, window_start, window_end):
     print("\n" + "=" * 100, flush=True)
-    print("NIFTY OPTIONS BACKTEST — 5M ENTRY / 1M OPTION MACD EXIT", flush=True)
+    print("NIFTY OPTIONS BACKTEST — 1M INDICATORS / 1M OPTION / 1:5 RR", flush=True)
     print("=" * 100, flush=True)
 
     if results.empty:
@@ -552,12 +516,14 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
 
     view = results[[
         "signal_time", "option", "strike", "entry_time", "entry_market_price",
-        "entry_price", "selected_option_volume", "selected_option_volume_avg",
+        "entry_price", "stop_loss_price", "take_profit_price",
+        "selected_option_volume", "selected_option_volume_avg",
         "quantity", "exit_time", "exit_market_price", "exit_price", "exit_reason",
         "slippage_cost", "costs", "net_pnl",
     ]].copy()
     for column in [
-        "strike", "entry_market_price", "entry_price", "selected_option_volume",
+        "strike", "entry_market_price", "entry_price", "stop_loss_price",
+        "take_profit_price", "selected_option_volume",
         "selected_option_volume_avg", "exit_market_price", "exit_price",
         "slippage_cost", "costs", "net_pnl",
     ]:
@@ -572,14 +538,17 @@ def main():
     print("NIFTY 5-MINUTE 100-OTM OPTIONS STRATEGY")
     print("==============================================")
     print("Entry: SuperTrend 10,2 + EMA 7/21 + HMA 55 + MACD + RSI + ADX > 20")
+    print("Indicator timeframe: completed 1-minute NIFTY spot candles.")
     print(
-        f"Volume gate: selected 100-OTM option 5m volume > previous "
+        f"Volume gate: selected 100-OTM option 1m volume > previous "
         f"{20}-bar same-strike average"
     )
-    print("Exit: MACD(12,26,9) reversal on held option 1-minute chart.")
-    print("CE exits on MACD cross down; PE exits on MACD cross up.")
-    print("Exit execution: next same-contract 1-minute candle OPEN.")
-    print("Premium stop-loss: NONE | Fixed target: NONE | Trailing stop: NONE | RR: NONE")
+    print("Execution timeframe: held absolute option contract's 1-minute OHLC.")
+    print(
+        f"Exit: {STOP_LOSS_PCT:.0%} premium stop / {TAKE_PROFIT_PCT:.0%} premium target "
+        f"(1:{RISK_REWARD_RATIO:.0f} risk/reward)."
+    )
+    print("If stop and target both touch in one minute, stop is assumed first.")
     print(f"Capital per trade: ₹{CAPITAL_PER_TRADE:,.0f} | Lot size: {NIFTY_LOT_SIZE}")
     print(f"Slippage: ₹{SLIPPAGE_PER_SIDE:.2f}/unit/side; expiry session: ₹{EXPIRY_DAY_SLIPPAGE_PER_SIDE:.2f}")
     print("Statutory costs: brokerage, NSE txn/IPFT, SEBI, STT, stamp duty and GST.")
