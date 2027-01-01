@@ -21,6 +21,7 @@ No orders are placed.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import sys
 import time
@@ -42,7 +43,8 @@ OPTION_REQUEST_CHUNK_DAYS = 1  # This account previously rejected 7-day rolling-
 
 
 NIFTY_SECURITY_ID = 13
-INDIA_VIX_SECURITY_ID = os.getenv("DHAN_INDIA_VIX_SECURITY_ID", "21").strip()
+INDIA_VIX_SECURITY_ID = os.getenv("DHAN_INDIA_VIX_SECURITY_ID", "").strip()
+INSTRUMENT_MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 INDEX_SEGMENT = "IDX_I"
 INDIA_VIX_EXCHANGE_SEGMENT = os.getenv("DHAN_INDIA_VIX_EXCHANGE_SEGMENT", INDEX_SEGMENT).strip()
 OPTION_SEGMENT = "NSE_FNO"
@@ -76,6 +78,83 @@ def default_date_range(days: int | None = None) -> tuple[str, str]:
     return start_day.isoformat(), end_day.isoformat()
 
 
+
+
+def resolve_india_vix_security_id() -> str:
+    """Resolve INDIA VIX from Dhan's latest public instrument master.
+
+    An explicit environment override is supported, but by default the current
+    master is fetched and exact symbol matches are required. This avoids using
+    a guessed/stale numeric index token.
+    """
+    override = os.getenv("DHAN_INDIA_VIX_SECURITY_ID", "").strip()
+    if override:
+        print(f"[VIX] Using explicit India VIX security ID override: {override}")
+        return override
+
+    print("[VIX] Resolving India VIX security ID from Dhan instrument master...", flush=True)
+    response = requests.get(INSTRUMENT_MASTER_URL, timeout=60)
+    response.raise_for_status()
+    master = pd.read_csv(io.BytesIO(response.content), low_memory=False)
+    master.columns = master.columns.astype(str).str.strip()
+
+    required = {"SEM_SMST_SECURITY_ID", "SEM_EXM_EXCH_ID"}
+    missing = required - set(master.columns)
+    if missing:
+        raise RuntimeError(
+            "Dhan compact instrument master is missing required columns: "
+            + ", ".join(sorted(missing))
+        )
+
+    trading = master.get("SEM_TRADING_SYMBOL", pd.Series("", index=master.index)).fillna("").astype(str).str.strip().str.upper()
+    custom = master.get("SEM_CUSTOM_SYMBOL", pd.Series("", index=master.index)).fillna("").astype(str).str.strip().str.upper()
+    symbol_name = master.get("SM_SYMBOL_NAME", pd.Series("", index=master.index)).fillna("").astype(str).str.strip().str.upper()
+
+    match_symbol = (
+        trading.isin({"INDIA VIX", "INDIAVIX"})
+        | custom.isin({"INDIA VIX", "INDIAVIX"})
+        | symbol_name.isin({"INDIA VIX", "INDIAVIX"})
+    )
+    candidates = master[
+        (master["SEM_EXM_EXCH_ID"].astype(str).str.upper() == "NSE")
+        & match_symbol
+    ].copy()
+
+    if "SEM_SEGMENT" in candidates.columns:
+        candidates = candidates[
+            candidates["SEM_SEGMENT"].astype(str).str.upper().isin({"I", "IDX_I"})
+        ]
+    if "SEM_INSTRUMENT_NAME" in candidates.columns:
+        candidates = candidates[
+            candidates["SEM_INSTRUMENT_NAME"].astype(str).str.upper().isin({"INDEX", "INDEX"})
+        ]
+
+    ids = sorted(
+        candidates["SEM_SMST_SECURITY_ID"].dropna().astype(str).str.strip().unique().tolist()
+    )
+    if len(ids) != 1:
+        preview_cols = [
+            col for col in (
+                "SEM_SMST_SECURITY_ID", "SEM_EXM_EXCH_ID", "SEM_SEGMENT",
+                "SEM_INSTRUMENT_NAME", "SEM_TRADING_SYMBOL", "SEM_CUSTOM_SYMBOL",
+                "SM_SYMBOL_NAME",
+            ) if col in master.columns
+        ]
+        possible = master[
+            trading.str.contains("VIX", na=False)
+            | custom.str.contains("VIX", na=False)
+            | symbol_name.str.contains("VIX", na=False)
+        ][preview_cols].head(20)
+        raise RuntimeError(
+            "Could not uniquely resolve India VIX in Dhan's current instrument master. "
+            "Inspect the candidate rows below; do not guess an ID.\n"
+            + possible.to_string(index=False)
+            + "\nYou may set DHAN_INDIA_VIX_SECURITY_ID only after confirming the ID in the master."
+        )
+
+    security_id = ids[0]
+    print(f"[VIX] Resolved India VIX security ID: {security_id}", flush=True)
+    return security_id
 
 def get_credentials() -> dict[str, str]:
     token = os.getenv("DHAN_ACCESS_TOKEN", "").strip()
@@ -743,6 +822,8 @@ def main() -> None:
         raise ValueError("Requested range exceeds Dhan's documented five-year historical window.")
 
     headers = get_credentials()
+    global INDIA_VIX_SECURITY_ID
+    INDIA_VIX_SECURITY_ID = resolve_india_vix_security_id()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.probe_only:
