@@ -274,7 +274,7 @@ def classify_volatility_regime(atr_expansion_ratio):
     if float(ratio) >= HIGH_VOLATILITY_ATR_RATIO:
         return "HIGH"
     if float(ratio) >= 1.0:
-        return "NORMAL"
+        return "MEDIUM"
     return "LOW"
 
 
@@ -655,6 +655,8 @@ def _period_metrics(frame):
         "net_pnl": float(frame["net_pnl"].sum()),
         "win_rate": len(winners) / len(frame) * 100.0,
         "profit_factor": gross_profit / gross_loss if gross_loss > 0 else np.inf,
+        "average_winner": float(winners["net_pnl"].mean()) if not winners.empty else 0.0,
+        "average_loser": float(losers["net_pnl"].mean()) if not losers.empty else 0.0,
     }
 
 
@@ -688,6 +690,8 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
     final_capital = INITIAL_CAPITAL + net_pnl
     win_rate = len(winners) / total_trades * 100.0
     expectancy = float(results["net_pnl"].mean())
+    average_winner = float(winners["net_pnl"].mean()) if not winners.empty else 0.0
+    average_loser = float(losers["net_pnl"].mean()) if not losers.empty else 0.0
 
     equity = pd.Series(
         [INITIAL_CAPITAL] + results["capital_after_trade"].astype(float).tolist(),
@@ -710,6 +714,8 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
     print(f"Win rate                 : {win_rate:.2f}%", flush=True)
     print(f"Profit factor            : {profit_factor:.2f}", flush=True)
     print(f"Expectancy per trade     : ₹{expectancy:,.2f}", flush=True)
+    print(f"Average winning trade    : ₹{average_winner:,.2f}", flush=True)
+    print(f"Average losing trade     : ₹{average_loser:,.2f}", flush=True)
     print(f"Maximum drawdown         : {max_drawdown:.2f}%", flush=True)
     print(f"Modelled slippage        : ₹{total_slippage:,.2f}", flush=True)
     print(f"Statutory fees/taxes     : ₹{total_fees:,.2f}", flush=True)
@@ -740,6 +746,17 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
 
     first_metrics = _period_metrics(first_half)
     second_metrics = _period_metrics(second_half)
+    print("\nCE VS PE PERFORMANCE", flush=True)
+    for side, subset in results.groupby("option"):
+        metrics = _period_metrics(subset)
+        print(
+            f"{side:4s}: trades={metrics['trades']}, net=₹{metrics['net_pnl']:,.2f}, "
+            f"win={metrics['win_rate']:.1f}%, PF={metrics['profit_factor']:.2f}, "
+            f"avg win=₹{metrics['average_winner']:,.2f}, "
+            f"avg loss=₹{metrics['average_loser']:,.2f}",
+            flush=True,
+        )
+
     print("\nEXPIRY VS NON-EXPIRY PERFORMANCE", flush=True)
     for expiry_flag, subset in results.groupby("is_expiry_session", dropna=False):
         metrics = _period_metrics(subset)
@@ -747,6 +764,8 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
         print(
             f"{label:12s}: trades={metrics['trades']}, net=₹{metrics['net_pnl']:,.2f}, "
             f"win={metrics['win_rate']:.1f}%, PF={metrics['profit_factor']:.2f}, "
+            f"avg win=₹{metrics['average_winner']:,.2f}, "
+            f"avg loss=₹{metrics['average_loser']:,.2f}, "
             f"avg MFE={float(subset['mfe_pct'].mean()):.2f}%, "
             f"avg MAE={float(subset['mae_pct'].mean()):.2f}%",
             flush=True,
@@ -758,6 +777,8 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
         print(
             f"{str(regime):8s}: trades={metrics['trades']}, net=₹{metrics['net_pnl']:,.2f}, "
             f"win={metrics['win_rate']:.1f}%, PF={metrics['profit_factor']:.2f}, "
+            f"avg win=₹{metrics['average_winner']:,.2f}, "
+            f"avg loss=₹{metrics['average_loser']:,.2f}, "
             f"avg MFE={float(subset['mfe_pct'].mean()):.2f}%, "
             f"avg MAE={float(subset['mae_pct'].mean()):.2f}%",
             flush=True,
@@ -796,6 +817,7 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
         "ATR ratio": results["signal_atr_expansion_ratio"],
         "Signal VIX": results["signal_vix_close"],
         "Signal ADX": results["signal_adx"],
+        "Signal range %": results["signal_intraday_range_pct"] * 100.0,
         "MFE %": results["mfe_pct"],
         "MAE %": results["mae_pct"],
         "Exit time": pd.to_datetime(results["exit_time"]).astype(str),
@@ -810,7 +832,7 @@ def report(results, skipped_signals, skipped_expiry_signals, skipped_no_atr, ski
     for column in [
         "Strike", "Entry ₹", "ATR ₹", "Stop %", "Peak ₹", "Trail SL ₹",
         "Exit ₹", "Risk budget ₹", "Risk per lot ₹", "ATR ratio", "Signal VIX",
-        "Signal ADX", "MFE %", "MAE %", "Slippage ₹", "Fees ₹", "Net P&L ₹",
+        "Signal ADX", "Signal range %", "MFE %", "MAE %", "Slippage ₹", "Fees ₹", "Net P&L ₹",
     ]:
         trades_view[column] = pd.to_numeric(trades_view[column], errors="coerce").round(2)
 
