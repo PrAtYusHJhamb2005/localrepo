@@ -13,7 +13,6 @@ ADX_MINIMUM = 20.0
 QUIET_DAY_RANGE_MIN_PCT = 0.005  # Wait until cumulative session high-low >= 0.5% of session open.
 
 # India VIX expected-move strike selection.
-INDIA_VIX_SECURITY_ID = "21"  # Dhan IDX_I index security ID; can be overridden in the downloader.
 VIX_EXPECTED_MOVE_FRACTION = 0.30
 TRADING_DAYS_PER_YEAR = 252
 
