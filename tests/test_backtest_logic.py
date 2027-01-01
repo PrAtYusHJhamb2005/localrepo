@@ -1,28 +1,28 @@
 import unittest
 
-import numpy as np
 import pandas as pd
 
 from strategy_config import (
     CAPITAL_PER_TRADE,
-    EXIT_ON_MACD_REVERSAL,
-    EXIT_ON_SUPERTREND_REVERSAL,
+    STOP_LOSS_PCT,
+    TAKE_PROFIT_PCT,
+    RISK_REWARD_RATIO,
     SLIPPAGE_PER_SIDE,
     EXPIRY_DAY_SLIPPAGE_PER_SIDE,
 )
-from strategy_engine import _select_100_otm_rows
+from strategy_engine import _select_100_otm_rows, SPOT_FILE, OPTION_RAW_FILE
 from backtest_engine import (
-    add_option_macd_crosses,
     build_contract_lookup,
     calculate_statutory_charges,
+    resolve_bracket_exit,
     slippage_per_unit,
 )
 
 
-class TestEntryVolumeConfirmation(unittest.TestCase):
+class TestOneMinuteVolumeConfirmation(unittest.TestCase):
     def make_frames(self, last_volume):
         timestamps = pd.date_range(
-            "2026-12-30 09:15:00", periods=22, freq="5min"
+            "2026-12-30 09:15:00", periods=22, freq="min"
         )
         options = pd.DataFrame({
             "datetime": timestamps,
@@ -36,7 +36,7 @@ class TestEntryVolumeConfirmation(unittest.TestCase):
         })
         return options, spot
 
-    def test_selected_contract_must_exceed_previous_20_bar_average(self):
+    def test_selected_contract_must_exceed_previous_20_one_minute_bars(self):
         options, spot = self.make_frames(150.0)
         selected = _select_100_otm_rows(options, spot, "CE")
         self.assertEqual(len(selected), 1)
@@ -48,59 +48,50 @@ class TestEntryVolumeConfirmation(unittest.TestCase):
         selected = _select_100_otm_rows(options, spot, "CE")
         self.assertTrue(selected.empty)
 
+    def test_strategy_uses_raw_one_minute_inputs(self):
+        self.assertEqual(SPOT_FILE.name, "NIFTY_SPOT_1MIN_RAW.csv")
+        self.assertEqual(OPTION_RAW_FILE.name, "NIFTY_ROLLING_OPTIONS_1MIN_RAW.csv")
 
-class TestOptionMacdExit(unittest.TestCase):
-    def test_macd_cross_signals_are_calculated_on_option_minutes(self):
-        timestamps = pd.date_range(
-            "2026-12-30 09:15:00", periods=75, freq="min"
-        )
-        close = np.concatenate([
-            np.linspace(100.0, 130.0, 35),
-            np.linspace(130.0, 90.0, 40),
-        ])
-        frame = pd.DataFrame({
-            "timestamp": timestamps,
-            "strike": 25100.0,
-            "strike_key": 25100.0,
-            "open": close,
-            "high": close + 1.0,
-            "low": close - 1.0,
-            "close": close,
-        })
-        result = add_option_macd_crosses(frame)
-        self.assertTrue(result["MACD_CROSS_DOWN_1M"].any())
-        self.assertIn("MACD_LINE_1M", result.columns)
-        self.assertIn("MACD_SIGNAL_1M", result.columns)
 
-    def test_macd_resets_after_a_missing_minute(self):
-        first = pd.date_range("2026-12-30 09:15:00", periods=40, freq="min")
-        second = pd.date_range("2026-12-30 10:00:00", periods=5, freq="min")
-        timestamps = first.append(second)
-        close = np.linspace(100.0, 120.0, len(timestamps))
-        frame = pd.DataFrame({
-            "timestamp": timestamps,
-            "strike": 25100.0,
-            "strike_key": 25100.0,
-            "open": close,
-            "high": close + 1.0,
-            "low": close - 1.0,
-            "close": close,
-        })
-        result = add_option_macd_crosses(frame)
-        after_gap = result[result["timestamp"] >= pd.Timestamp("2026-12-30 10:00:00")]
-        first_after_gap = after_gap.iloc[0]
-        # The indicator starts fresh at the first post-gap close; later bars
-        # are allowed to form new crosses within the new continuous segment.
-        self.assertFalse(bool(first_after_gap["MACD_CROSS_DOWN_1M"]))
-        self.assertFalse(bool(first_after_gap["MACD_CROSS_UP_1M"]))
-        self.assertAlmostEqual(float(first_after_gap["MACD_LINE_1M"]), 0.0)
-        self.assertAlmostEqual(float(first_after_gap["MACD_SIGNAL_1M"]), 0.0)
+class TestFixedRiskRewardExits(unittest.TestCase):
+    def test_config_is_exactly_one_to_five(self):
+        self.assertAlmostEqual(STOP_LOSS_PCT, 0.20)
+        self.assertAlmostEqual(TAKE_PROFIT_PCT, 1.00)
+        self.assertAlmostEqual(RISK_REWARD_RATIO, 5.0)
+
+    def test_stop_loss_is_triggered_by_one_minute_low(self):
+        candle = pd.Series({"open": 100.0, "high": 105.0, "low": 79.0, "close": 90.0})
+        result = resolve_bracket_exit(candle, stop_price=80.0, target_price=200.0)
+        self.assertEqual(result, (80.0, "STOP LOSS (1R)"))
+
+    def test_target_is_triggered_by_one_minute_high(self):
+        candle = pd.Series({"open": 100.0, "high": 205.0, "low": 99.0, "close": 190.0})
+        result = resolve_bracket_exit(candle, stop_price=80.0, target_price=200.0)
+        self.assertEqual(result, (200.0, "TAKE PROFIT (5R)"))
+
+    def test_stop_wins_when_both_levels_touch_in_same_minute(self):
+        candle = pd.Series({"open": 100.0, "high": 205.0, "low": 79.0, "close": 180.0})
+        result = resolve_bracket_exit(candle, stop_price=80.0, target_price=200.0)
+        self.assertEqual(result, (80.0, "STOP LOSS (1R)"))
+
+    def test_gap_below_stop_fills_at_open(self):
+        candle = pd.Series({"open": 75.0, "high": 78.0, "low": 70.0, "close": 72.0})
+        result = resolve_bracket_exit(candle, stop_price=80.0, target_price=200.0)
+        self.assertEqual(result, (75.0, "STOP LOSS (1R)"))
+
+    def test_gap_above_target_fills_at_open(self):
+        candle = pd.Series({"open": 205.0, "high": 210.0, "low": 201.0, "close": 207.0})
+        result = resolve_bracket_exit(candle, stop_price=80.0, target_price=200.0)
+        self.assertEqual(result, (205.0, "TAKE PROFIT (5R)"))
+
+    def test_no_bracket_hit_returns_none(self):
+        candle = pd.Series({"open": 100.0, "high": 120.0, "low": 90.0, "close": 115.0})
+        result = resolve_bracket_exit(candle, stop_price=80.0, target_price=200.0)
+        self.assertIsNone(result)
 
 
 class TestExecutionAssumptions(unittest.TestCase):
-    def test_macd_only_exit_and_fixed_allocation(self):
-        self.assertTrue(EXIT_ON_MACD_REVERSAL)
-        self.assertFalse(EXIT_ON_SUPERTREND_REVERSAL)
+    def test_fixed_capital_allocation(self):
         self.assertEqual(CAPITAL_PER_TRADE, 10000)
 
     def test_normal_and_expiry_slippage(self):
