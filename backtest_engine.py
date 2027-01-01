@@ -15,6 +15,7 @@ from strategy_config import (
     FIXED_PROFIT_TARGET_PCT,
     RISK_PER_TRADE_PCT,
     SKIP_TUESDAY_ENTRIES,
+    ADDITIONAL_EXPIRY_SKIP_DATES,
     NIFTY_LOT_SIZE as CONFIG_NIFTY_LOT_SIZE,
     INITIAL_CAPITAL as CONFIG_INITIAL_CAPITAL,
     LAST_ENTRY_TIME as CONFIG_LAST_ENTRY_TIME,
@@ -243,11 +244,12 @@ def update_trailing_stop(position, option_candle):
 
 def slippage_per_unit(timestamp):
     """Use a higher assumed per-unit slip on Tuesday expiry sessions."""
-    return (
-        EXPIRY_DAY_SLIPPAGE_PER_SIDE
-        if pd.Timestamp(timestamp).weekday() == 1
-        else SLIPPAGE_PER_SIDE
+    trade_date = pd.Timestamp(timestamp).date().isoformat()
+    is_expiry_session = (
+        pd.Timestamp(timestamp).weekday() == 1
+        or trade_date in ADDITIONAL_EXPIRY_SKIP_DATES
     )
+    return EXPIRY_DAY_SLIPPAGE_PER_SIDE if is_expiry_session else SLIPPAGE_PER_SIDE
 
 
 def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
@@ -480,7 +482,11 @@ def run_backtest(signals, indicators, ce, pe):
         # Queue fresh entries only while flat; skip Tuesday expiry signals.
         current_signal = signal_lookup.get(timestamp)
         if current_signal is not None and timestamp.time() < LAST_ENTRY_TIME:
-            if SKIP_TUESDAY_ENTRIES and timestamp.weekday() == 1:
+            is_expiry_session = (
+                timestamp.weekday() == 1
+                or timestamp.date().isoformat() in ADDITIONAL_EXPIRY_SKIP_DATES
+            )
+            if SKIP_TUESDAY_ENTRIES and is_expiry_session:
                 skipped_expiry_signals += 1
             elif position is None and pending_entry is None:
                 signal_type = str(current_signal["SIGNAL"])
@@ -530,7 +536,7 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
         print(f"Initial capital          : ₹{INITIAL_CAPITAL:,.2f}", flush=True)
         print("Completed trades         : 0", flush=True)
         print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
-        print(f"Tuesday signals skipped  : {skipped_expiry_signals}", flush=True)
+        print(f"Expiry signals skipped   : {skipped_expiry_signals}", flush=True)
         print("Net P&L                  : ₹0.00", flush=True)
         print("\nNo completed trades were generated.", flush=True)
         return
@@ -577,7 +583,7 @@ def report(results, skipped_signals, skipped_expiry_signals, window_start, windo
     print(f"Total missing contract minutes: {total_missing_bars}", flush=True)
     print(f"ATR fallback to 15% floor: {fallback_count} trades", flush=True)
     print(f"Skipped by 1% risk cap   : {skipped_signals}", flush=True)
-    print(f"Skipped Tuesday signals  : {skipped_expiry_signals}", flush=True)
+    print(f"Skipped expiry signals   : {skipped_expiry_signals}", flush=True)
     if total_missing_bars:
         print(
             "WARNING: Stop management could not be checked during missing held-contract minutes.",
@@ -663,7 +669,8 @@ def main():
     else:
         print("Fixed profit target: OFF — trailing stop manages profitable exits.")
     print(f"Position sizing: {RISK_PER_TRADE_PCT:.1%} of current capital at stop risk.")
-    print(f"Tuesday entries skipped: {SKIP_TUESDAY_ENTRIES}")
+    print(f"Tuesday and holiday-shifted expiry entries skipped: {SKIP_TUESDAY_ENTRIES}")
+    print(f"Additional Q4-2026 expiry skip dates: {', '.join(ADDITIONAL_EXPIRY_SKIP_DATES)}")
     print(f"Slippage per side: ₹{SLIPPAGE_PER_SIDE:.2f}; Tuesday: ₹{EXPIRY_DAY_SLIPPAGE_PER_SIDE:.2f}")
     print("Statutory charges: brokerage, NSE transaction/IPFT, SEBI, STT, stamp duty and GST.")
     print(f"NIFTY lot size: {NIFTY_LOT_SIZE} | Last entry: {LAST_ENTRY_TIME} | Square-off: {FORCED_SQUARE_OFF_TIME}")
