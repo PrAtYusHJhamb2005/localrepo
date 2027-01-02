@@ -9,6 +9,7 @@ from strategy_engine import _select_100_otm_rows, SPOT_FILE, CE_FILE, PE_FILE
 from backtest_engine import (
     build_contract_lookup, calculate_statutory_charges, next_candle_time,
     resolve_bracket_exit, run_backtest, STRATEGY_VARIANTS,
+    build_60m_return_lookup, direction_aligned_return_60m,
 )
 
 
@@ -153,8 +154,14 @@ class TestExecutionCharges(unittest.TestCase):
 
 class TestStrategyModification1Filters(unittest.TestCase):
     @staticmethod
-    def run_one_signal(signal_time, signal, volume, average, variant):
+    def run_one_signal(signal_time, signal, volume, average, variant, aligned_return=0.20):
         timestamp = pd.Timestamp(signal_time)
+        timestamps = pd.date_range(end=timestamp, periods=13, freq="5min")
+        raw_return = aligned_return if signal == "BUY_SIGNAL" else -aligned_return
+        closes = [
+            100.0 + (100.0 * raw_return / 100.0) * i / 12
+            for i in range(13)
+        ]
         signals = pd.DataFrame([{
             "timestamp": timestamp,
             "SIGNAL": signal,
@@ -162,7 +169,7 @@ class TestStrategyModification1Filters(unittest.TestCase):
             "SELECTED_OPTION_VOLUME": volume,
             "SELECTED_OPTION_VOLUME_AVG": average,
         }])
-        indicators = pd.DataFrame({"timestamp": [timestamp]})
+        indicators = pd.DataFrame({"timestamp": timestamps, "close": closes})
         option_columns = ["timestamp", "strike_key", "strike", "open", "high", "low", "close"]
         ce = pd.DataFrame(columns=option_columns)
         pe = pd.DataFrame(columns=option_columns)
@@ -176,6 +183,7 @@ class TestStrategyModification1Filters(unittest.TestCase):
         self.assertEqual(STRATEGY_VARIANTS["filter_a"]["max_volume_ratio"], 3.0)
         self.assertEqual(STRATEGY_VARIANTS["filter_b"]["pe_cutoff"], pd.Timestamp("13:00:00").time())
         self.assertEqual(STRATEGY_VARIANTS["filter_b"]["max_volume_ratio"], 2.5)
+        self.assertEqual(STRATEGY_VARIANTS["filter_b"]["min_aligned_return_60m_pct"], 0.15)
 
     def test_combined_variant_uses_stricter_pe_cutoff_and_volume_cap(self):
         settings = STRATEGY_VARIANTS["combined"]
@@ -199,6 +207,39 @@ class TestStrategyModification1Filters(unittest.TestCase):
         result, _ = self.run_one_signal("2026-12-30 13:00:00", "SHORT_SIGNAL", 200.0, 100.0, "filter_b")
         self.assertTrue(result.empty)
         self.assertEqual(result.attrs["filtered_signals"], 1)
+
+    def test_filter_b_rejects_low_directional_momentum_for_ce_and_pe(self):
+        for signal in ("BUY_SIGNAL", "SHORT_SIGNAL"):
+            with self.subTest(signal=signal):
+                result, _ = self.run_one_signal(
+                    "2026-12-30 11:00:00", signal, 200.0, 100.0,
+                    "filter_b", aligned_return=0.10,
+                )
+                self.assertTrue(result.empty)
+                self.assertEqual(result.attrs["filtered_signals"], 1)
+
+    def test_filter_b_accepts_sufficient_directional_momentum(self):
+        for signal in ("BUY_SIGNAL", "SHORT_SIGNAL"):
+            with self.subTest(signal=signal):
+                result, _ = self.run_one_signal(
+                    "2026-12-30 11:00:00", signal, 200.0, 100.0,
+                    "filter_b", aligned_return=0.20,
+                )
+                self.assertEqual(result.attrs["filtered_signals"], 0)
+
+    def test_direction_alignment_for_ce_and_pe(self):
+        self.assertAlmostEqual(direction_aligned_return_60m(0.20, "CE"), 0.20)
+        self.assertAlmostEqual(direction_aligned_return_60m(-0.20, "PE"), 0.20)
+        self.assertAlmostEqual(direction_aligned_return_60m(-0.20, "CE"), -0.20)
+        self.assertAlmostEqual(direction_aligned_return_60m(0.20, "PE"), -0.20)
+
+    def test_momentum_lookup_does_not_use_overnight_return(self):
+        day_one = pd.date_range("2026-12-29 09:15:00", periods=8, freq="5min")
+        day_two = pd.date_range("2026-12-30 09:15:00", periods=8, freq="5min")
+        times = day_one.append(day_two)
+        closes = [100.0 + i for i in range(8)] + [200.0 + i for i in range(8)]
+        lookup = build_60m_return_lookup(pd.DataFrame({"timestamp": times, "close": closes}))
+        self.assertTrue(pd.isna(lookup[day_two[0]]))
 
     def test_volume_cap_also_applies_to_ce_signals(self):
         result_a, _ = self.run_one_signal("2026-12-30 11:00:00", "BUY_SIGNAL", 301.0, 100.0, "filter_a")
