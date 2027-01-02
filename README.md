@@ -95,6 +95,53 @@ python dhan_december_daily_download.py --from-date 2026-10-01 --to-date-exclusiv
 
 The downloader saves checkpoints and can reuse completed requests after interruption. Do not commit licensed market data, API credentials or access tokens.
 
+
+## Strategy Modification 1 — experimental filters
+
+This experiment lives on the separate `strategy-modification-1` branch. The original
+`main` branch and its baseline settings are unchanged.
+
+The backtest supports three independent variants:
+
+| Variant | New PE entry cutoff | Maximum selected-option volume ratio |
+|---|---:|---:|
+| `baseline` | None (original 15:00 cutoff) | None |
+| `filter_a` | Reject PE signals at/after 12:30 IST | 3.0 |
+| `filter_b` | Reject PE signals at/after 13:00 IST | 2.5 |
+
+The volume ratio is calculated on the completed signal candle as:
+
+`selected option 5-minute volume / previous 20 same-strike 5-minute average volume`
+
+A signal is rejected when its ratio is strictly greater than the variant's maximum.
+The PE time cutoff and volume-ratio cap apply to new entries only. They do not change
+existing position management, the 20% stop / 60% target, lot sizing, statutory charges,
+forced square-off, or the no-slippage assumption. CE entries are not restricted by
+the PE time cutoff, but the volume-ratio cap applies to both CE and PE.
+
+The default remains the original baseline:
+
+```bash
+python -u backtest_engine.py
+```
+
+Run either experiment independently:
+
+```bash
+python -u backtest_engine.py --variant filter_a
+python -u backtest_engine.py --variant filter_b
+```
+
+Run all three from the same input data for side-by-side comparison:
+
+```bash
+python -u backtest_engine.py --variant all
+```
+
+Each run starts from the configured initial capital independently. Filtered signals are
+reported separately from signals skipped because of missing candles or insufficient capital.
+These are research variants, not live-trading instructions or evidence of future profitability.
+
 ## Tests
 
 ```bash
