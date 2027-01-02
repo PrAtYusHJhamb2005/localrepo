@@ -108,6 +108,7 @@ The backtest supports three independent variants:
 | `baseline` | None (original 15:00 cutoff) | None |
 | `filter_a` | Reject PE signals at/after 12:30 IST | 3.0 |
 | `filter_b` | Reject PE signals at/after 13:00 IST | 2.5 |
+| `combined` | Reject PE signals at/after 12:30 IST | 2.5 |
 
 The volume ratio is calculated on the completed signal candle as:
 
@@ -130,9 +131,10 @@ Run either experiment independently:
 ```bash
 python -u backtest_engine.py --variant filter_a
 python -u backtest_engine.py --variant filter_b
+python -u backtest_engine.py --variant combined
 ```
 
-Run all three from the same input data for side-by-side comparison:
+Run all four from the same input data for side-by-side comparison:
 
 ```bash
 python -u backtest_engine.py --variant all
