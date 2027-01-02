@@ -4,6 +4,8 @@ No live orders are placed. Stop/target collisions inside the same 5-minute bar
 are resolved conservatively by assuming the stop was hit first.
 """
 
+import argparse
+
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -37,6 +39,26 @@ OPTION_PE_5M_FILE = DATA_DIR / "NIFTY_OTM_PE_5MIN.csv"
 
 LAST_ENTRY_TIME = pd.Timestamp(f"{CONFIG_LAST_ENTRY_TIME}:00").time()
 FORCED_SQUARE_OFF_TIME = pd.Timestamp(f"{CONFIG_FORCED_SQUARE_OFF_TIME}:00").time()
+
+# Strategy Modification 1 experiments. The original baseline remains the default.
+# The cutoff applies to the signal-candle timestamp; the cutoff itself is excluded.
+STRATEGY_VARIANTS = {
+    "baseline": {
+        "label": "Original baseline",
+        "pe_cutoff": None,
+        "max_volume_ratio": None,
+    },
+    "filter_a": {
+        "label": "Strategy Modification 1 — Filter A",
+        "pe_cutoff": pd.Timestamp("12:30:00").time(),
+        "max_volume_ratio": 3.0,
+    },
+    "filter_b": {
+        "label": "Strategy Modification 1 — Filter B",
+        "pe_cutoff": pd.Timestamp("13:00:00").time(),
+        "max_volume_ratio": 2.5,
+    },
+}
 
 
 def prepare(df, name, keep_multiple_strikes=False):
@@ -213,7 +235,13 @@ def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
     }
 
 
-def run_backtest(signals, indicators, ce, pe):
+def run_backtest(signals, indicators, ce, pe, variant="baseline"):
+    if variant not in STRATEGY_VARIANTS:
+        raise ValueError(
+            f"Unknown strategy variant {variant!r}. "
+            f"Choose one of: {', '.join(STRATEGY_VARIANTS)}"
+        )
+    variant_settings = STRATEGY_VARIANTS[variant]
     option_frames = {"CE": ce, "PE": pe}
     option_lookups = {
         side: build_contract_lookup(frame)
@@ -243,6 +271,7 @@ def run_backtest(signals, indicators, ce, pe):
     skipped_signals = 0
     skipped_entry_candle = 0
     skipped_capital = 0
+    filtered_signals = 0
 
     def close_position(exit_time, market_exit_price, exit_reason):
         nonlocal capital, position
@@ -388,16 +417,39 @@ def run_backtest(signals, indicators, ce, pe):
             signal_type = str(current_signal["SIGNAL"])
             side = "CE" if signal_type == "BUY_SIGNAL" else "PE"
             strike = float(current_signal["SELECTED_STRIKE"])
-            pending_entry = {
-                "signal_time": timestamp,
-                "execution_time": next_candle_time(timestamp),
-                "signal_type": signal_type,
-                "option": side,
-                "strike_key": round(strike, 2),
-                "session_date": session_date,
-                "selected_option_volume": float(current_signal["SELECTED_OPTION_VOLUME"]),
-                "selected_option_volume_avg": float(current_signal["SELECTED_OPTION_VOLUME_AVG"]),
-            }
+            selected_volume = float(current_signal["SELECTED_OPTION_VOLUME"])
+            selected_volume_avg = float(current_signal["SELECTED_OPTION_VOLUME_AVG"])
+            volume_ratio = (
+                selected_volume / selected_volume_avg
+                if selected_volume_avg > 0
+                else float("inf")
+            )
+
+            # Filters reject new entries only. Open-position management, bracket
+            # exits, sizing, fees and execution assumptions remain unchanged.
+            reject_signal = False
+            pe_cutoff = variant_settings["pe_cutoff"]
+            max_volume_ratio = variant_settings["max_volume_ratio"]
+
+            if side == "PE" and pe_cutoff is not None and timestamp.time() >= pe_cutoff:
+                reject_signal = True
+            if max_volume_ratio is not None and volume_ratio > max_volume_ratio:
+                reject_signal = True
+
+            if reject_signal:
+                filtered_signals += 1
+            else:
+                pending_entry = {
+                    "signal_time": timestamp,
+                    "execution_time": next_candle_time(timestamp),
+                    "signal_type": signal_type,
+                    "option": side,
+                    "strike_key": round(strike, 2),
+                    "session_date": session_date,
+                    "selected_option_volume": selected_volume,
+                    "selected_option_volume_avg": selected_volume_avg,
+                    "selected_option_volume_ratio": volume_ratio,
+                }
 
     if position is not None:
         close_position(
@@ -406,7 +458,7 @@ def run_backtest(signals, indicators, ce, pe):
             "DATA END",
         )
 
-    return pd.DataFrame(trades), skipped_signals, skipped_entry_candle, skipped_capital
+    return pd.DataFrame(trades), skipped_signals, skipped_entry_candle, skipped_capital, filtered_signals
 
 
 def period_metrics(frame):
@@ -424,9 +476,9 @@ def period_metrics(frame):
     }
 
 
-def report(results, skipped_signals, skipped_entry_candle, skipped_capital, window_start, window_end):
+def report(results, skipped_signals, skipped_entry_candle, skipped_capital, filtered_signals, variant, window_start, window_end):
     print("\n" + "=" * 100, flush=True)
-    print("NIFTY OPTIONS BACKTEST — 5M INDICATORS / 5M OPTION / 1:3 RR", flush=True)
+    print(f"NIFTY OPTIONS BACKTEST — {STRATEGY_VARIANTS[variant]['label']} — 5M / 1:3 RR", flush=True)
     print("=" * 100, flush=True)
 
     if results.empty:
@@ -435,6 +487,7 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
         print(f"Skipped signals       : {skipped_signals}", flush=True)
         print(f"Skipped entry candles : {skipped_entry_candle}", flush=True)
         print(f"Skipped capital       : {skipped_capital}", flush=True)
+        print(f"Filtered signals      : {filtered_signals}", flush=True)
         print("Net P&L               : ₹0.00", flush=True)
         return
 
@@ -471,6 +524,7 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
     print(f"Skipped signals       : {skipped_signals}", flush=True)
     print(f"Missing entry candles : {skipped_entry_candle}", flush=True)
     print(f"Insufficient capital  : {skipped_capital}", flush=True)
+    print(f"Filtered signals      : {filtered_signals}", flush=True)
 
     print("\nEXIT REASONS", flush=True)
     for reason, count in results["exit_reason"].value_counts().items():
@@ -516,6 +570,22 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, wind
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Backtest the original strategy or Strategy Modification 1 filters."
+    )
+    parser.add_argument(
+        "--variant",
+        choices=["baseline", "filter_a", "filter_b", "all"],
+        default="baseline",
+        help=(
+            "baseline: unchanged original strategy (default); "
+            "filter_a: no PE signals from 12:30 and volume ratio <= 3.0; "
+            "filter_b: no PE signals from 13:00 and volume ratio <= 2.5; "
+            "all: run baseline and both filters independently."
+        ),
+    )
+    args = parser.parse_args()
+
     print("\n==============================================")
     print("NIFTY 5-MINUTE 100-OTM OPTIONS STRATEGY")
     print("==============================================")
@@ -542,17 +612,22 @@ def main():
         print("\nNo volume-qualified entry signals were generated.")
         return
 
-    results, skipped, skipped_entry, skipped_capital = run_backtest(
-        signals, indicators, ce, pe
-    )
-    report(
-        results,
-        skipped,
-        skipped_entry,
-        skipped_capital,
-        indicators["timestamp"].min(),
-        indicators["timestamp"].max(),
-    )
+    variants = ["baseline", "filter_a", "filter_b"] if args.variant == "all" else [args.variant]
+    for variant in variants:
+        print(f"\n\n{'#' * 100}\nRUNNING: {STRATEGY_VARIANTS[variant]['label']}\n{'#' * 100}")
+        results, skipped, skipped_entry, skipped_capital, filtered = run_backtest(
+            signals, indicators, ce, pe, variant=variant
+        )
+        report(
+            results,
+            skipped,
+            skipped_entry,
+            skipped_capital,
+            filtered,
+            variant,
+            indicators["timestamp"].min(),
+            indicators["timestamp"].max(),
+        )
     print("\nBACKTEST COMPLETE — no orders were placed.", flush=True)
 
 
