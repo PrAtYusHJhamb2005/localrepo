@@ -8,7 +8,7 @@ from strategy_config import (
 from strategy_engine import _select_100_otm_rows, SPOT_FILE, CE_FILE, PE_FILE
 from backtest_engine import (
     build_contract_lookup, calculate_statutory_charges, next_candle_time,
-    resolve_bracket_exit, run_backtest,
+    resolve_bracket_exit, run_backtest, STRATEGY_VARIANTS,
 )
 
 
@@ -132,6 +132,57 @@ class TestExecutionCharges(unittest.TestCase):
         self.assertEqual(lookup[(times[0], 25000.0)], 0)
         self.assertEqual(lookup[(times[1], 25100.0)], 1)
         self.assertTrue(all(isinstance(value, int) for value in lookup.values()))
+
+
+
+class TestStrategyModification1Filters(unittest.TestCase):
+    @staticmethod
+    def run_one_signal(signal_time, signal, volume, average, variant):
+        timestamp = pd.Timestamp(signal_time)
+        signals = pd.DataFrame([{
+            "timestamp": timestamp,
+            "SIGNAL": signal,
+            "SELECTED_STRIKE": 25100.0,
+            "SELECTED_OPTION_VOLUME": volume,
+            "SELECTED_OPTION_VOLUME_AVG": average,
+        }])
+        indicators = pd.DataFrame({"timestamp": [timestamp]})
+        option_columns = ["timestamp", "strike_key", "strike", "open", "high", "low", "close"]
+        ce = pd.DataFrame(columns=option_columns)
+        pe = pd.DataFrame(columns=option_columns)
+        result, skipped, missing_entry, insufficient_capital = run_backtest(
+            signals, indicators, ce, pe, variant=variant
+        )
+        return result, (skipped, missing_entry, insufficient_capital)
+
+    def test_filter_definitions(self):
+        self.assertEqual(STRATEGY_VARIANTS["filter_a"]["pe_cutoff"], pd.Timestamp("12:30:00").time())
+        self.assertEqual(STRATEGY_VARIANTS["filter_a"]["max_volume_ratio"], 3.0)
+        self.assertEqual(STRATEGY_VARIANTS["filter_b"]["pe_cutoff"], pd.Timestamp("13:00:00").time())
+        self.assertEqual(STRATEGY_VARIANTS["filter_b"]["max_volume_ratio"], 2.5)
+
+    def test_filter_a_rejects_pe_signal_at_1230(self):
+        result, _ = self.run_one_signal("2026-12-30 12:30:00", "SHORT_SIGNAL", 200.0, 100.0, "filter_a")
+        self.assertTrue(result.empty)
+        self.assertEqual(result.attrs["filtered_signals"], 1)
+
+    def test_filter_b_rejects_pe_signal_at_1300(self):
+        result, _ = self.run_one_signal("2026-12-30 13:00:00", "SHORT_SIGNAL", 200.0, 100.0, "filter_b")
+        self.assertTrue(result.empty)
+        self.assertEqual(result.attrs["filtered_signals"], 1)
+
+    def test_volume_cap_also_applies_to_ce_signals(self):
+        result_a, _ = self.run_one_signal("2026-12-30 11:00:00", "BUY_SIGNAL", 301.0, 100.0, "filter_a")
+        result_b, _ = self.run_one_signal("2026-12-30 11:00:00", "BUY_SIGNAL", 251.0, 100.0, "filter_b")
+        self.assertTrue(result_a.empty)
+        self.assertTrue(result_b.empty)
+        self.assertEqual(result_a.attrs["filtered_signals"], 1)
+        self.assertEqual(result_b.attrs["filtered_signals"], 1)
+
+    def test_filter_b_keeps_pe_signal_before_1300_when_volume_is_below_cap(self):
+        result, counters = self.run_one_signal("2026-12-30 12:55:00", "SHORT_SIGNAL", 200.0, 100.0, "filter_b")
+        self.assertEqual(result.attrs["filtered_signals"], 0)
+        self.assertEqual(counters, (0, 0, 0))
 
 
 if __name__ == "__main__":
