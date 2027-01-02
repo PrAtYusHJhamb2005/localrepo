@@ -121,9 +121,25 @@ class TestExecutionCharges(unittest.TestCase):
         self.assertEqual(CAPITAL_PER_TRADE, 10000)
 
     def test_statutory_charge_helper_returns_positive_costs(self):
-        costs = calculate_statutory_charges(100.0, 110.0, 65)
+        costs = calculate_statutory_charges(
+            100.0, 110.0, 65, pd.Timestamp("2026-12-31")
+        )
         self.assertGreater(costs["total_charges"], 0.0)
         self.assertAlmostEqual(costs["brokerage"], 40.0)
+
+    def test_option_stt_uses_rate_before_april_2026(self):
+        costs = calculate_statutory_charges(
+            100.0, 100.0, 65, pd.Timestamp("2026-03-31")
+        )
+        self.assertAlmostEqual(costs["stt_rate"], 0.0010)
+        self.assertAlmostEqual(costs["stt"], 6.50)
+
+    def test_option_stt_uses_rate_from_april_2026(self):
+        costs = calculate_statutory_charges(
+            100.0, 100.0, 65, pd.Timestamp("2026-04-01")
+        )
+        self.assertAlmostEqual(costs["stt_rate"], 0.0015)
+        self.assertAlmostEqual(costs["stt"], 9.75)
 
     def test_contract_lookup_stores_integer_indices(self):
         times = pd.date_range("2026-10-01 09:15:00", periods=2, freq="5min")
