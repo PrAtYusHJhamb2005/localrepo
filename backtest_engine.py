@@ -458,7 +458,10 @@ def run_backtest(signals, indicators, ce, pe, variant="baseline"):
             "DATA END",
         )
 
-    return pd.DataFrame(trades), skipped_signals, skipped_entry_candle, skipped_capital, filtered_signals
+    results = pd.DataFrame(trades)
+    # Preserve the established four-value return contract for existing callers/tests.
+    results.attrs["filtered_signals"] = filtered_signals
+    return results, skipped_signals, skipped_entry_candle, skipped_capital
 
 
 def period_metrics(frame):
@@ -615,9 +618,10 @@ def main():
     variants = ["baseline", "filter_a", "filter_b"] if args.variant == "all" else [args.variant]
     for variant in variants:
         print(f"\n\n{'#' * 100}\nRUNNING: {STRATEGY_VARIANTS[variant]['label']}\n{'#' * 100}")
-        results, skipped, skipped_entry, skipped_capital, filtered = run_backtest(
+        results, skipped, skipped_entry, skipped_capital = run_backtest(
             signals, indicators, ce, pe, variant=variant
         )
+        filtered = int(results.attrs.get("filtered_signals", 0))
         report(
             results,
             skipped,
