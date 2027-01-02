@@ -652,7 +652,7 @@ def main():
         help=(
             "baseline: unchanged original strategy (default); "
             "filter_a: no PE signals from 12:30 and volume ratio <= 3.0; "
-            "filter_b: no PE signals from 13:00, volume ratio <= 2.5, and aligned 60-minute NIFTY return >= 0.15%; "
+            "filter_b: no PE signals from 13:00, volume ratio <= 2.5, and aligned 60-minute NIFTY return >= 0.15%%; "
             "combined: no PE signals from 12:30 and volume ratio <= 2.5; "
             "all: run baseline, both individual filters, and the combined filter."
         ),
