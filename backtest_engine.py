@@ -58,6 +58,11 @@ STRATEGY_VARIANTS = {
         "pe_cutoff": pd.Timestamp("13:00:00").time(),
         "max_volume_ratio": 2.5,
     },
+    "combined": {
+        "label": "Strategy Modification 1 — Filters A + B Combined",
+        "pe_cutoff": pd.Timestamp("12:30:00").time(),
+        "max_volume_ratio": 2.5,
+    },
 }
 
 
@@ -578,13 +583,14 @@ def main():
     )
     parser.add_argument(
         "--variant",
-        choices=["baseline", "filter_a", "filter_b", "all"],
+        choices=["baseline", "filter_a", "filter_b", "combined", "all"],
         default="baseline",
         help=(
             "baseline: unchanged original strategy (default); "
             "filter_a: no PE signals from 12:30 and volume ratio <= 3.0; "
             "filter_b: no PE signals from 13:00 and volume ratio <= 2.5; "
-            "all: run baseline and both filters independently."
+            "combined: no PE signals from 12:30 and volume ratio <= 2.5; "
+            "all: run baseline, both individual filters, and the combined filter."
         ),
     )
     args = parser.parse_args()
@@ -615,7 +621,7 @@ def main():
         print("\nNo volume-qualified entry signals were generated.")
         return
 
-    variants = ["baseline", "filter_a", "filter_b"] if args.variant == "all" else [args.variant]
+    variants = ["baseline", "filter_a", "filter_b", "combined"] if args.variant == "all" else [args.variant]
     for variant in variants:
         print(f"\n\n{'#' * 100}\nRUNNING: {STRATEGY_VARIANTS[variant]['label']}\n{'#' * 100}")
         results, skipped, skipped_entry, skipped_capital = run_backtest(
