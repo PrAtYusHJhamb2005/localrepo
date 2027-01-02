@@ -161,6 +161,19 @@ class TestStrategyModification1Filters(unittest.TestCase):
         self.assertEqual(STRATEGY_VARIANTS["filter_b"]["pe_cutoff"], pd.Timestamp("13:00:00").time())
         self.assertEqual(STRATEGY_VARIANTS["filter_b"]["max_volume_ratio"], 2.5)
 
+    def test_combined_variant_uses_stricter_pe_cutoff_and_volume_cap(self):
+        settings = STRATEGY_VARIANTS["combined"]
+        self.assertEqual(settings["pe_cutoff"], pd.Timestamp("12:30:00").time())
+        self.assertEqual(settings["max_volume_ratio"], 2.5)
+
+    def test_combined_variant_rejects_high_ratio_ce_and_late_pe(self):
+        ce_result, _ = self.run_one_signal("2026-12-30 11:00:00", "BUY_SIGNAL", 251.0, 100.0, "combined")
+        pe_result, _ = self.run_one_signal("2026-12-30 12:30:00", "SHORT_SIGNAL", 200.0, 100.0, "combined")
+        self.assertTrue(ce_result.empty)
+        self.assertTrue(pe_result.empty)
+        self.assertEqual(ce_result.attrs["filtered_signals"], 1)
+        self.assertEqual(pe_result.attrs["filtered_signals"], 1)
+
     def test_filter_a_rejects_pe_signal_at_1230(self):
         result, _ = self.run_one_signal("2026-12-30 12:30:00", "SHORT_SIGNAL", 200.0, 100.0, "filter_a")
         self.assertTrue(result.empty)
