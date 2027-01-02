@@ -103,22 +103,27 @@ This experiment lives on the separate `strategy-modification-1` branch. The orig
 
 The backtest supports three independent variants:
 
-| Variant | New PE entry cutoff | Maximum selected-option volume ratio |
-|---|---:|---:|
-| `baseline` | None (original 15:00 cutoff) | None |
-| `filter_a` | Reject PE signals at/after 12:30 IST | 3.0 |
-| `filter_b` | Reject PE signals at/after 13:00 IST | 2.5 |
-| `combined` | Reject PE signals at/after 12:30 IST | 2.5 |
+| Variant | New PE entry cutoff | Maximum selected-option volume ratio | Minimum direction-aligned 60m NIFTY return |
+|---|---:|---:|---:|
+| `baseline` | None (original 15:00 cutoff) | None | None |
+| `filter_a` | Reject PE signals at/after 12:30 IST | 3.0 | None |
+| `filter_b` | Reject PE signals at/after 13:00 IST | 2.5 | 0.15% |
+| `combined` | Reject PE signals at/after 12:30 IST | 2.5 | None |
 
 The volume ratio is calculated on the completed signal candle as:
 
 `selected option 5-minute volume / previous 20 same-strike 5-minute average volume`
 
 A signal is rejected when its ratio is strictly greater than the variant's maximum.
-The PE time cutoff and volume-ratio cap apply to new entries only. They do not change
-existing position management, the 20% stop / 60% target, lot sizing, statutory charges,
-forced square-off, or the no-slippage assumption. CE entries are not restricted by
-the PE time cutoff, but the volume-ratio cap applies to both CE and PE.
+Filter B also requires the NIFTY close-to-close return over the previous 12 completed
+5-minute candles (60 minutes) to be at least +0.15% for CE entries or at most -0.15%
+for PE entries. In other words, the return aligned to the entry direction must be
+>= 0.15%. This calculation is reset each session, uses only the completed signal
+candle and earlier candles, and rejects signals when 12 prior intervals are unavailable.
+The PE time cutoff, volume-ratio cap, and momentum requirement apply to new entries
+only. They do not change existing position management, the 20% stop / 60% target,
+lot sizing, statutory charges, forced square-off, or the no-slippage assumption.
+The volume-ratio cap applies to both CE and PE.
 
 The default remains the original baseline:
 
@@ -142,7 +147,9 @@ python -u backtest_engine.py --variant all
 
 Each run starts from the configured initial capital independently. Filtered signals are
 reported separately from signals skipped because of missing candles or insufficient capital.
-These are research variants, not live-trading instructions or evidence of future profitability.
+Filter B's 0.15% momentum threshold was identified from the July–December 2026 sample,
+so this setting is an in-sample hypothesis and must be tested on unseen data. These
+are research variants, not live-trading instructions or evidence of future profitability.
 
 ## Tests
 
