@@ -2,7 +2,7 @@ name: Python syntax and logic checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, strategy-modification-1]
   pull_request:
     branches: [main]
 
