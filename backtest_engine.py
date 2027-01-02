@@ -47,21 +47,25 @@ STRATEGY_VARIANTS = {
         "label": "Original baseline",
         "pe_cutoff": None,
         "max_volume_ratio": None,
+        "min_aligned_return_60m_pct": None,
     },
     "filter_a": {
         "label": "Strategy Modification 1 — Filter A",
         "pe_cutoff": pd.Timestamp("12:30:00").time(),
         "max_volume_ratio": 3.0,
+        "min_aligned_return_60m_pct": None,
     },
     "filter_b": {
-        "label": "Strategy Modification 1 — Filter B",
+        "label": "Filter B — PE cutoff + volume cap + 60-minute directional momentum",
         "pe_cutoff": pd.Timestamp("13:00:00").time(),
         "max_volume_ratio": 2.5,
+        "min_aligned_return_60m_pct": 0.15,
     },
     "combined": {
         "label": "Strategy Modification 1 — Filters A + B Combined",
         "pe_cutoff": pd.Timestamp("12:30:00").time(),
         "max_volume_ratio": 2.5,
+        "min_aligned_return_60m_pct": None,
     },
 }
 
@@ -203,6 +207,34 @@ def next_candle_time(signal_timestamp):
     return pd.Timestamp(signal_timestamp) + pd.Timedelta(minutes=CANDLE_TIMEFRAME_MINUTES)
 
 
+def build_60m_return_lookup(indicators):
+    """Return prior 60-minute NIFTY close-to-close returns keyed by candle timestamp.
+
+    The 12-bar shift is calculated within each session, preventing overnight
+    returns from entering the feature. The current signal candle is completed
+    at signal generation, so its close is known before next-candle execution.
+    """
+    frame = indicators[["timestamp", "close"]].copy()
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], errors="coerce")
+    frame["close"] = pd.to_numeric(frame["close"], errors="coerce")
+    frame = frame.dropna(subset=["timestamp", "close"]).sort_values("timestamp")
+    frame["session_date"] = frame["timestamp"].dt.date
+    frame["prior_close_60m"] = frame.groupby("session_date")["close"].shift(12)
+    frame["return_60m_pct"] = (
+        (frame["close"] / frame["prior_close_60m"]) - 1.0
+    ) * 100.0
+    return dict(zip(frame["timestamp"], frame["return_60m_pct"]))
+
+
+def direction_aligned_return_60m(raw_return_pct, option_side):
+    """Align the trailing NIFTY return with the direction of the option signal."""
+    if option_side == "CE":
+        return raw_return_pct
+    if option_side == "PE":
+        return -raw_return_pct
+    raise ValueError(f"Unsupported option side: {option_side!r}")
+
+
 def build_contract_lookup(frame):
     """Map a timestamp/absolute strike to a compact row index."""
     return {
@@ -250,6 +282,12 @@ def run_backtest(signals, indicators, ce, pe, variant="baseline"):
             f"Choose one of: {', '.join(STRATEGY_VARIANTS)}"
         )
     variant_settings = STRATEGY_VARIANTS[variant]
+    min_aligned_return = variant_settings["min_aligned_return_60m_pct"]
+    momentum_lookup = (
+        build_60m_return_lookup(indicators)
+        if min_aligned_return is not None
+        else {}
+    )
     option_frames = {"CE": ce, "PE": pe}
     option_lookups = {
         side: build_contract_lookup(frame)
@@ -443,6 +481,16 @@ def run_backtest(signals, indicators, ce, pe, variant="baseline"):
                 reject_signal = True
             if max_volume_ratio is not None and volume_ratio > max_volume_ratio:
                 reject_signal = True
+            if min_aligned_return is not None:
+                raw_return_60m = momentum_lookup.get(timestamp, np.nan)
+                aligned_return_60m = direction_aligned_return_60m(
+                    raw_return_60m, side
+                )
+                if (
+                    pd.isna(aligned_return_60m)
+                    or aligned_return_60m < min_aligned_return
+                ):
+                    reject_signal = True
 
             if reject_signal:
                 filtered_signals += 1
@@ -604,7 +652,7 @@ def main():
         help=(
             "baseline: unchanged original strategy (default); "
             "filter_a: no PE signals from 12:30 and volume ratio <= 3.0; "
-            "filter_b: no PE signals from 13:00 and volume ratio <= 2.5; "
+            "filter_b: no PE signals from 13:00, volume ratio <= 2.5, and aligned 60-minute NIFTY return >= 0.15%; "
             "combined: no PE signals from 12:30 and volume ratio <= 2.5; "
             "all: run baseline, both individual filters, and the combined filter."
         ),
