@@ -213,8 +213,8 @@ def build_contract_lookup(frame):
     }
 
 
-def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
-    """Approximate NSE option levies using the same rates on every strategy."""
+def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity, transaction_time):
+    """Approximate NSE option levies using the rates applicable on the exit date."""
     buy_turnover = float(entry_fill_price) * int(quantity)
     sell_turnover = float(exit_fill_price) * int(quantity)
     total_turnover = buy_turnover + sell_turnover
@@ -223,7 +223,9 @@ def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
     exchange = total_turnover * NSE_OPTION_TXN_CHARGE_PCT
     sebi = total_turnover * SEBI_TURNOVER_FEE_PER_CRORE / 10_000_000.0
     ipft = total_turnover * NSE_IPFT_PER_CRORE / 10_000_000.0
-    stt = sell_turnover * STT_SELL_PCT
+    # NSE option-sale STT was 0.10% through 2026-03-31 and 0.15% from 2026-04-01.
+    stt_rate = 0.0010 if pd.Timestamp(transaction_time).date() < pd.Timestamp("2026-04-01").date() else 0.0015
+    stt = sell_turnover * stt_rate
     stamp = buy_turnover * STAMP_DUTY_BUY_PCT
     gst = GST_RATE * (brokerage + exchange + sebi + ipft)
     total = brokerage + exchange + sebi + ipft + stt + stamp + gst
@@ -234,6 +236,7 @@ def calculate_statutory_charges(entry_fill_price, exit_fill_price, quantity):
         "sebi_charges": sebi,
         "ipft_charges": ipft,
         "stt": stt,
+        "stt_rate": stt_rate,
         "stamp_duty": stamp,
         "gst": gst,
         "total_charges": total,
@@ -287,7 +290,7 @@ def run_backtest(signals, indicators, ce, pe, variant="baseline"):
         entry_fill = float(position["entry_price"])
 
         gross_pnl = (exit_fill - entry_fill) * quantity
-        charges = calculate_statutory_charges(entry_fill, exit_fill, quantity)
+        charges = calculate_statutory_charges(entry_fill, exit_fill, quantity, exit_time)
         net_pnl = gross_pnl - charges["total_charges"]
         capital += net_pnl
 
@@ -557,6 +560,19 @@ def report(results, skipped_signals, skipped_entry_candle, skipped_capital, filt
         f"win={second_stats['win_rate']:.1f}%, PF={second_stats['profit_factor']:.2f}",
         flush=True,
     )
+
+    print("\nMONTH-BY-MONTH PERFORMANCE", flush=True)
+    monthly_results = results.copy()
+    monthly_results["month"] = pd.to_datetime(monthly_results["entry_time"]).dt.to_period("M")
+    for month, month_frame in monthly_results.groupby("month", sort=True):
+        month_stats = period_metrics(month_frame)
+        print(
+            f"{month}: trades={month_stats['trades']}, "
+            f"net=₹{month_stats['net_pnl']:,.2f}, "
+            f"win={month_stats['win_rate']:.1f}%, "
+            f"PF={month_stats['profit_factor']:.2f}",
+            flush=True,
+        )
 
     view = results[[
         "signal_time", "option", "strike", "entry_time", "entry_market_price",
